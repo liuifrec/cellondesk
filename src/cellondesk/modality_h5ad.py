@@ -60,8 +60,10 @@ def scalar(group: Any, path: str) -> str | None:
     return str(value)[:4096]
 
 
-def _preview_values(node, rows, columns, shape, np):
+def _preview_values(node, rows, columns, shape, np, *, max_entries=None):
     """Sparse chunks are capped; abort the preview instead of inventing unscanned zeros."""
+    if max_entries is None:
+        max_entries = LIMITS["matrix_entries"]
     if _shape_from_node(node) != shape:
         raise ValueError("Measurement matrix shape does not match observation/feature axes")
     if hasattr(node, "dtype"):
@@ -83,20 +85,24 @@ def _preview_values(node, rows, columns, shape, np):
         or len(data) != len(indices)
     ):
         raise ValueError("Malformed sparse matrix arrays")
+    if pointers[0] != 0 or pointers[-1] != len(data):
+        raise ValueError("Invalid sparse pointer endpoints")
     values = np.zeros((len(rows), len(columns)), dtype=float)
     selected = rows if encoding == "csr_matrix" else columns
-    wanted = {
-        int(value): i for i, value in enumerate(columns if encoding == "csr_matrix" else rows)
-    }
+    wanted = np.asarray(columns if encoding == "csr_matrix" else rows, dtype=np.int64)
+    if not len(wanted):
+        return values
+    order = np.argsort(wanted)
+    sorted_wanted = wanted[order]
     read = 0
     for position, index in enumerate(selected):
         start, stop = int(pointers[int(index)]), int(pointers[int(index) + 1])
         if not 0 <= start <= stop <= len(data):
             raise ValueError("Invalid sampled sparse pointer range")
         read += stop - start
-        if read > LIMITS["matrix_entries"]:
+        if read > max_entries:
             raise ValueError(
-                "Sparse preview scan limit reached; no partial feature values exported"
+                "Sparse preview scan limit reached; no partial feature values exported. Reduce the number of rows or requested features."
             )
         for offset in range(start, stop, 16384):
             end = min(stop, offset + 16384)
@@ -104,13 +110,13 @@ def _preview_values(node, rows, columns, shape, np):
             chunk = np.asarray(data[offset:end], dtype=float)
             if np.any(coords < 0) or np.any(coords >= minor):
                 raise ValueError("Invalid sparse index in sampled data")
-            for coordinate, value in zip(coords, chunk):
-                target = wanted.get(int(coordinate))
-                if target is not None:
-                    row, col = (
-                        (position, target) if encoding == "csr_matrix" else (target, position)
-                    )
-                    values[row, col] += value
+            # Vectorized membership keeps the temporary arrays bounded by this
+            # chunk even for very wide matrices. add.at accumulates duplicates.
+            indices_in_order = np.searchsorted(sorted_wanted, coords).clip(max=len(wanted) - 1)
+            keep = sorted_wanted[indices_in_order] == coords
+            targets = order[indices_in_order[keep]]
+            vector = values[position, :] if encoding == "csr_matrix" else values[:, position]
+            np.add.at(vector, targets, chunk[keep])
     return values
 
 
@@ -237,6 +243,31 @@ def inspect_group(handle, *, n_obs, n_vars, numeric_obs, np, overrides=None) -> 
                 )
 
     rows = _sample_indices(n_obs, LIMITS["preview_rows"], np)
+    # CELLxGENE stores assay declarations per observation. Keep them as
+    # suggestions, separate from actual feature types and coordinate evidence.
+    if "obs" in handle and "assay" in _axis_column_names(handle["obs"]):
+        try:
+            from .h5ad_dashboard import _validate_column
+
+            assay = _field(handle["obs"], "assay")
+            _validate_column(assay, n_obs)
+            labels = _read_node_values(assay, rows, np)
+            for value in sorted({str(label)[:256] for label in labels if label is not None})[:16]:
+                for profile in assay_profiles(value):
+                    suggested.add(profile)
+                    report.evidence.append(
+                        ModalityEvidence(
+                            profile=profile,
+                            origin="file_annotation",
+                            path=f"{prefix}/obs/assay",
+                            value=value,
+                            scope=f"Assay labels on {len(rows)} / {n_obs} rows, up to 16 labels. "
+                            "The declaration alone cannot establish matrix semantics.",
+                        )
+                    )
+        except (ValueError, KeyError, IndexError, TypeError, OSError) as exc:
+            report.warnings.append(f"Could not read observation assay declarations: {exc}")
+
     # Select across feature families before filling remaining slots, to retain hybrids.
     selected = []
     for family in ("rna", "atac", "protein", "ion", "unclassified"):

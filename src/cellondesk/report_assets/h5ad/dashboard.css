@@ -21,16 +21,16 @@ body {
 }
 
 header {
-  padding:26px max(24px,calc((100vw - 1320px)/2));
+  padding:15px max(24px,calc((100vw - 1320px)/2));
   background:#123b40;
   color:#f3faf8;
 }
 
 header h1 {
-  font-size:30px;
+  font-size:25px;
   font-weight:650;
   letter-spacing:-.7px;
-  margin:20px 0 2px;
+  margin:6px 0 0;
 }
 
 header p {
@@ -95,7 +95,7 @@ nav button {
   background:none;
   border:0;
   border-bottom:3px solid transparent;
-  padding:17px 18px;
+  padding:13px 17px;
   color:var(--muted);
   font-size:14px;
   font-weight:650;
@@ -590,3 +590,55 @@ footer {
   }
 }
 
+
+.marker-grid {
+  display:grid;
+  gap:18px;
+  grid-template-columns:minmax(0,1.55fr) minmax(0,1fr);
+  align-items:start;
+}
+.marker-grid:has(#marker-map-card[hidden]) {grid-template-columns:1fr}
+.marker-grid select {min-width:110px;max-width:100%}
+#marker-plot {margin-top:16px;font-variant-numeric:tabular-nums}
+#marker-plot th,#marker-plot td {text-align:center;vertical-align:middle;padding:4px}
+#marker-plot th:first-child {text-align:left;min-width:110px;max-width:180px;padding-left:10px}
+#marker-plot th:nth-child(2),#marker-plot td:nth-child(2) {color:var(--muted);padding-right:10px}
+#marker-plot tbody tr:hover {background:#eff8f6}
+#marker-plot th[scope=row] {position:sticky;left:0;background:white}
+#marker-plot button {font-size:12px;background:none;border:0;min-width:42px;min-height:32px;color:var(--ink);padding:3px;max-width:120px}
+#marker-plot button[aria-pressed=true] {color:white;background:#106c70;border-radius:5px}
+#marker-plot td.active {background:#e8f6f333;box-shadow:inset 2px 0 #cbe6df,inset -2px 0 #cbe6df}
+#marker-detail {min-height:44px}
+.marker-key,.marker-key span {display:flex;gap:8px;align-items:center;flex-wrap:wrap;font-size:12px}
+.marker-key {column-gap:14px;margin:10px 0;color:var(--muted)}
+.marker-key .color-scale {height:10px;width:86px}
+.marker-dot {border-radius:50%;display:inline-block;vertical-align:middle;border:1px solid #28576150}
+#marker-canvas {margin-top:18px;aspect-ratio:850/630}
+#marker-expand {margin-top:16px}
+#marker-download {color:white;background:var(--accent);border:0}
+#marker-download:hover {background:#106c70}
+@media(max-width:1080px) {.marker-grid {grid-template-columns:minmax(0,1fr)}}
+@media print {.marker-grid {display:block} #marker-download,#marker-expand {display:none}}
+
+/* The marker view carries its own (often smaller) row denominator. */
+main:has(#markers:not([hidden])) .coverage-banner { display:none }
+main:has(#markers:not([hidden])) .section-heading { margin-top:0 }
+#marker-group {max-width:min(245px,100%)}
+#marker-plot button.marker-number {min-width:42px;width:100%;border-radius:4px;font-weight:600}
+#marker-plot button.marker-number:hover {outline:2px solid #146563}
+#marker-plot thead th {z-index:1}
+#marker-plot th[scope=row] {hyphens:auto}
+#marker-map-card {position:sticky;top:70px}
+@media(max-width:1080px), print { #marker-map-card {position:static} }
+
+#markers .marker-grid > :first-child > .controls:first-child {
+  display:grid;
+  grid-template-columns:minmax(0,1.3fr) minmax(0,.85fr) minmax(0,1.2fr);
+  gap:12px;
+}
+#markers .controls select {min-width:0;width:100%}
+#markers .table-wrap {max-height:810px}
+#marker-plot td,#marker-plot th {padding:2px 4px}
+@media(max-width:650px) {
+  #markers .marker-grid > :first-child > .controls:first-child {grid-template-columns:1fr}
+}

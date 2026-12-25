@@ -3,7 +3,19 @@ const embeddingSelect = $('embedding-select'), colorSelect = $('color-select');
 const canvas = $('embedding-canvas'), context = canvas.getContext('2d');
 const embeddingMetadata = data.embedding_metadata;
 const rowLookup = new Map((embeddingMetadata?.row_indices || []).map((row, index) => [row, index]));
-const colorColumns = embeddingMetadata?.columns || [];
+const colorColumns = [...(embeddingMetadata?.columns || [])];
+const markerStart = colorColumns.length;
+if (data.marker_panel) {
+  for (const feature of data.marker_panel.features) {
+    const markerValues = new Map(data.marker_panel.row_indices.map((row, i) => [row, feature.values[i]]));
+    colorColumns.push({
+      name: feature.label + ' · ' + data.marker_panel.matrix_source,
+      kind: 'numeric',
+      marker: true,
+      values: (embeddingMetadata?.row_indices || []).map(row => markerValues.get(row) ?? null),
+    });
+  }
+}
 let highlighted = undefined, hitPoints = [];
 data.embeddings.forEach((item, index) => option(embeddingSelect, `${item.key} · dimensions 1–2 of ${item.dimensions}`, index));
 if (!data.embeddings.length) noOptions(embeddingSelect, 'No embedding available');
@@ -76,6 +88,7 @@ function drawEmbedding() {
       $('legend').appendChild(ramp); $('legend').appendChild(element('span', fmt(range[1]), 'scale-label'));
     }
     $('color-note').textContent = `${range ? `Linear color range of finite plotted values${range[0] === range[1] ? ' (constant value)' : ''}; no clipping` : 'No finite plotted values; no numeric color scale available'}. Missing/non-finite: ${fmt(missing)} (gray).`;
+    if (column.marker) $('color-note').textContent += ' Gray also includes rows outside the marker sample.';
   } else if (colorSelect.value !== '') {
     const counts = new Map(); values.forEach(value => counts.set(value, (counts.get(value) || 0) + 1));
     const entries = [...counts].sort((a, b) => b[1] - a[1]);

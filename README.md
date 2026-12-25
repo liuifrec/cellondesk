@@ -2,7 +2,43 @@
 
 **CellOnDesk** is a local-first browser and command-line toolkit for discovering public single-cell and spatial-omics datasets, acquiring useful source files, inspecting large local H5AD files with bounded memory, and producing portable offline review reports.
 
-## Unified discovery (0.12.0 development milestone)
+## Try the development build
+
+This is the **0.13.0.dev0** technical alpha. With Python 3.10 or later, run these commands in a virtual environment at the repository root.
+
+```bash
+python -m pip install -e ".[gui,data]"
+cellondesk-gui
+```
+
+- **Try synthetic data** opens a self-contained, interactive report for 1,200 simulated immune cells. Select a marker, change the grouping field or export the group summaries. It runs offline.
+- **Get kidney example** downloads a specific 4.2 MiB CELLxGENE mouse kidney Slide-seqV2 file, verifies its SHA-256 checksum, builds a report and discards the temporary H5AD. It works independently of catalog search. The report compares eight markers over 5,000 sampled spots. [Marshall et al., iScience (2022)](https://doi.org/10.1016/j.isci.2022.104097).
+- **Open local file** reads an H5AD or H5MU. For H5AD, inspect once to see available group and layer choices, then enter markers and inspect again. Export HTML to explore the linked plots in a browser. H5MU inspection keeps modules separate and checks the recorded maps.
+- **Discovery** accepts a keyword such as `kidney` without an assay selection. Narrow the results by organism, assay or listed H5AD size. **Save results** preserves visible rows in their current order, either as portable HTML with filters or as CSV with IDs and provenance. **Find files** checks what the selected source offers. HuBMAP can also provide transfer manifests. UCSC often stores matrices and metadata separately.
+
+### Command line
+
+```bash
+cellondesk demo --html immune.html
+cellondesk demo --kidney --html kidney.html
+cellondesk catalog --html public-datasets.html
+cellondesk discover kidney --source cellxgene --limit 500 --html shortlist.html --csv shortlist.csv
+cellondesk inspect-h5ad sample.h5ad --markers "CD3D,MS4A1,LYZ" --annotation cell_type --html markers.html
+```
+
+Use `cellondesk catalog` to save the complete public CELLxGENE curation feed as a searchable HTML file. It retrieves metadata only. Add `--refresh` to bypass the 24-hour cache. Search by title, ID, tissue, disease or cell type. **Export matches** includes all filtered results, even if you have only scrolled through the first batch. Opening a dataset link or choosing **Get H5AD** needs an internet connection.
+
+For `cellondesk discover`, omit `--source` to query all three portals. The limit applies per portal. Large remote catalogs can time out. **Refresh catalogs + search** or `--refresh` retries with a longer CELLxGENE time budget. Its fallback index lacks collection names and file sizes. Size filters exclude unknown sizes. Read coverage notices before interpreting a short list. An advertised product can move or become unavailable.
+
+### Read the marker panel
+
+Choose up to 24 unambiguous names or IDs from the variable table. The default matrix is `X`. Add `--layer counts` only if a layer with that name exists. Values are shown as stored. The panel does no normalization, differential expression testing or cell type assignment. Ambiguous and filtered features generate warnings. The reader supports dense, CSR and CSC matrices with a limit of 250,000 variables for lookup and a 20 million sparse-entry read budget for this preview.
+
+The marker panel uses at most 5,000 evenly spaced rows within the dashboard sample. Ordered data can bias these summaries. Means and nonzero fractions use finite values, including stored or implicit zeros. Negative values count as nonzero. Missing coordinates affect the map, while the group summaries keep those rows. The CSV includes group sizes and denominators.
+
+**Privacy** — Local inspection runs on your machine. Reports may embed paths, labels, identifiers, coordinates and sampled values. Review them before sharing. Searches send filters to public services. The saved catalog only contacts a repository when you open a link.
+
+## Unified discovery
 
 The new **Discovery** tab searches HuBMAP, CELLxGENE Discover and UCSC Cell Browser
 with distinct keyword, tissue, organism, assay and scientific-modality controls. Results arrive
@@ -18,7 +54,7 @@ advanced functionality and the H5AD dashboard remain available.
 
 See [discovery architecture, measured latency and remaining limits](docs/DISCOVERY_ARCHITECTURE.md).
 
-## Modality-aware dashboards (0.12.0 development milestone)
+## Modality-aware dashboards
 
 The general report now adds evidence-based scientific profiles and a panel
 capability registry. Typed RNA, ATAC, protein and molecular-ion features can
@@ -45,7 +81,7 @@ neighborhoods and joint multiomic analyses are planned, not implemented here.
 See the [capability matrix, phases and validation](docs/MODALITY_ARCHITECTURE.md)
 and [public fixture provenance](tests/fixtures/public_modalities/README.md).
 
-## H5AD dashboard (0.12.0 development milestone)
+## H5AD dashboard
 
 Local H5AD reports now include a dataset overview, interactive categorical and
 numeric embedding colors, observation-composition bars and sample cross-tabulations,
@@ -72,8 +108,6 @@ This pass hardens acquisition rather than adding another analysis backend:
 - Package and installer versions derive from `src/cellondesk/_version.py`. Windows artifacts include `build-info.json`, a versioned installer filename, and a real GUI launch/worker smoke test. Standard PyInstaller Qt hooks replace the blanket collection of all PySide6 modules.
 
 See [the repository audit](docs/RELIABILITY_AUDIT.md) for tests and remaining gaps.
-
-> **Status:** technical alpha (`0.12.0` development milestone, not a published release). Real-machine testing, source-vocabulary validation, public-release hardening, and broader real-dataset validation are still in progress.
 
 ## Current capabilities
 
@@ -113,7 +147,7 @@ python -m venv .venv
 # Windows: .venv\Scripts\activate
 # macOS/Linux: source .venv/bin/activate
 python -m pip install --upgrade pip
-pip install -e ".[all]"
+pip install -e ".[gui,data]"
 cellondesk doctor
 ```
 
@@ -215,7 +249,7 @@ Census outputs record the requested and resolved Census versions, CellOnDesk ver
 - A local gene preview reads one feature from dense, CSR, or CSC storage.
 - A Census preview limits expression materialization to one feature and `--max-cells` cells. The current optional Census implementation still fetches all matching observation metadata before sampling; its total memory use is not yet bounded by `--max-cells`.
 - Census metadata discovery uses the precomputed summary table rather than scanning cell observations.
-- `uns` values and spatial image pyramids are not loaded.
+- Selected metadata such as `uns/citation` and bounded spatial image previews can be read when available.
 - Source files are never modified.
 
 ## Development

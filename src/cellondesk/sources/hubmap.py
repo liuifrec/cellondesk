@@ -131,6 +131,7 @@ for _name, _codes in tuple(ORGAN_ALIASES.items()):
         ORGAN_ALIASES[_code.casefold()] = (_code,)
 
 ASSAY_ALIASES: dict[str, tuple[str, ...]] = {
+    "visium": ("Visium (no probes)", "Visium (with probes)"),
     "scrna-seq / snrna-seq": (
         "RNAseq",
         "scRNA-seq",
@@ -160,7 +161,10 @@ def resolve_dataset_type_filters(value: str | None) -> tuple[str | None, ...]:
     if not value or not value.strip():
         return (None,)
     text = value.strip()
-    return ASSAY_ALIASES.get(text.casefold(), (text,))
+    canonical = next(
+        (assay for assay in HUBMAP_DATASET_TYPES if assay.casefold() == text.casefold()), text
+    )
+    return ASSAY_ALIASES.get(text.casefold(), (canonical,))
 
 
 class HuBMAPClient:

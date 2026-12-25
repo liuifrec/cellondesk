@@ -193,7 +193,8 @@ def test_native_h5mu_absent_maps_are_not_zero_measurements(tmp_path):
         f["obsmap/atac"][2] = 0
     result = inspect_scientific(path).scientific
     check = next(c for c in result.correspondence if c.module == "atac" and c.axis == "obs")
-    assert check.state == "verified" and check.absent == 1 and check.present == 11
+    # Eleven positions cannot account for all twelve ATAC rows.
+    assert check.state == "invalid" and check.absent == 1 and check.present == 11
     # Native ATAC values retain their actual rows; absent global mapping never injects zeros.
     preview = next(p for p in result.feature_previews if p.matrix_path == "/mod/atac/X")
     assert preview.values[2] == 4
@@ -324,5 +325,10 @@ def test_maps_require_observed_identifiers_and_use_explicit_order(tmp_path, faul
             f["obsmap/atac"][:] = np.arange(12, 0, -1)
     result = inspect_scientific(path).scientific
     check = next(c for c in result.correspondence if c.module == "atac" and c.axis == "obs")
-    assert check.state == ("verified" if fault == "reordered" else "unverified")
+    expected = {
+        "reordered": "verified",
+        "missing_identifier": "unverified",
+        "all_absent": "invalid",
+    }[fault]
+    assert check.state == expected
     assert caps(result)["joint_views"] != "available"

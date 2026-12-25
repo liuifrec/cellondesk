@@ -138,6 +138,8 @@ def iter_download(
                     check_cancelled()
                     if not chunk:
                         continue
+                    if total is not None and downloaded + len(chunk) > total:
+                        raise ValueError(f"Download exceeds expected size of {total} bytes")
                     handle.write(chunk)
                     downloaded += len(chunk)
                     yield downloaded, total

@@ -1,0 +1,169 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'none'; base-uri 'none';form-action 'none'">
+<title>CellOnDesk · Dataset shortlist</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;font:15px/1.48 system-ui,sans-serif;background:#f1f6f5;color:#14373c}
+header{background:#103b40;color:white;padding:26px max(24px,calc((100vw - 1280px)/2))}
+header div, .counts, .controls {display:flex;align-items:center;flex-wrap:wrap;gap:16px}
+header b{font-size:18px}
+header small{letter-spacing:.1em;color:#bfdfdb}
+header small:last-child,button{margin-left:auto}
+h1{margin:14px 0 4px;line-height:1.25;font-size:30px;overflow-wrap:anywhere}
+header p{color:#cde6e3;font-size:14px;margin:0}
+main{max-width:1328px;margin:auto;padding:22px 24px}
+.counts{gap:32px;margin:0 0 20px;font-size:14px;color:#426265}
+.counts b{font-weight:650;font-size:24px;color:#0b746c;vertical-align:middle;margin-right:5px}
+label{display:grid;grid-template-columns:minmax(0,1fr);max-width:210px;gap:5px;min-width:0;font-size:12px;font-weight:650}
+label:first-child{flex:1 1 215px;max-width:none}
+.controls{align-items:end}
+input,select,button{font:14px system-ui;border:1px solid #a8c5c3;color:#173639;border-radius:6px;background:white;padding:9px 10px;height:40px;max-width:100%}
+input,select{width:100%;min-width:0}
+button{color:#106f68;cursor:pointer}
+button:disabled{opacity:.5;cursor:default}
+.bar{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin:16px 0 10px}
+#download{color:#fff;background:#08756c;border-color:#08756c}
+#more{display:block;margin:12px auto}
+#more[hidden]{display:none}
+td details{margin:6px 0 0;font-size:12px}
+td details p{max-height:150px;overflow:auto}
+#status{flex:1 1 160px}
+#status{color:#32575b;margin:0;font-size:14px}
+.results{overflow:auto;max-height:65vh;border:1px solid #d2e1df;border-radius:8px;background:white}
+table{border-collapse:collapse;width:100%;font-size:14px}
+td,th{padding:12px 15px;text-align:left;border-bottom:1px solid #e0eae8;vertical-align:top;overflow-wrap:anywhere}
+tr:hover{background:#f6faf9}
+th{position:sticky;top:0;background:#e0edeb;color:#396164;font-size:12px}
+td:first-child{min-width:260px;width:42%}
+td:nth-child(2){width:25%;min-width:170px}
+td:nth-child(3),td:nth-child(4){font-variant-numeric:tabular-nums;text-align:right;white-space:nowrap}
+th:nth-child(3),th:nth-child(4){text-align:right;white-space:nowrap}
+td small{display:block;margin-top:4px;color:#537072;line-height:1.42}
+a{color:#065e5c;font-weight:600;text-underline-offset:3px}
+a.product{display:inline-block;text-decoration:none;border-radius:5px;background:#07756d;color:white;padding:7px 11px;white-space:nowrap;font-size:13px}
+a.product:hover{background:#004c49}
+summary{cursor:pointer;color:#076861;font-weight:600}
+details,footer{margin-top:16px;font-size:13px;color:#486568;overflow-wrap:anywhere}
+:focus-visible{outline:3px solid #df993d;outline-offset:1px}
+@media(max-width:760px){main,header{padding:16px}.counts{gap:6px 15px}.counts b{font-size:19px}
+  .controls{gap:9px}label{flex:1 1 43%}label:first-child{flex-basis:100%} header small:last-child{margin-left:0}
+  table,tbody,tr,td{display:block}thead{display:none}td{border:0;padding:5px 12px}
+  td:first-child,td:nth-child(2){width:auto;min-width:0}td:nth-child(3),td:nth-child(4){display:inline-block;text-align:left}
+  td:nth-child(3)::before{content:'Rows · '}td:nth-child(4)::before{content:'Size · '}tr{padding:9px 0;border-bottom:1px solid #c9deda}}
+</style></head>
+<body>
+<header><div><b>◈ CellOnDesk</b><small>DATASET SHORTLIST</small><small id="date"></small></div>
+<h1 id="title">Saved search</h1><p>Filter offline. Opening a study or an H5AD file connects to the public repository.</p></header>
+<main>
+<noscript>Enable JavaScript to use this offline catalog.</noscript>
+<div class="counts" id="counts"></div>
+<div class="controls">
+<label>Search within results<input id="search" type="search" placeholder="Tissue, cell type, disease, ID…"></label>
+<label>Organism<select id="species"><option value="">All organisms</option></select></label>
+<label>Assay<select id="assay"><option value="">All assays</option></select></label>
+<label>Listed H5AD size<select id="size"><option value="">Any or unknown</option><option value="100">≤ 100 MiB</option><option value="500">≤ 500 MiB</option><option value="1024">≤ 1 GiB</option><option value="5120">≤ 5 GiB</option></select></label>
+<label>Order<select id="sort"><option value="saved">As saved</option><option value="size">Smallest file first</option><option value="count">Most rows first</option></select></label>
+<button id="reset">Reset</button>
+</div>
+<div class="bar"><p id="status" aria-live="polite"></p><button id="download">Export matches (.csv)</button></div>
+<div class="results" tabindex="0">
+<table><thead><tr><th>Dataset &amp; study</th><th>Assay &amp; organism</th><th>Reported rows</th><th>File size</th><th>Access</th></tr></thead><tbody id="body"></tbody></table><button id="more" hidden>Show more results</button>
+</div>
+<footer>Counts are source-reported observations. File sizes and links come from the saved catalog and may change. Only public versioned CELLxGENE H5AD links are shown directly. Other products may be available through Find files in CellOnDesk.</footer>
+<details><summary>Search settings and coverage</summary><div id="notes"></div></details>
+<script type="application/json" id="catalog">%%PAYLOAD%%</script>
+<script>
+(() => {
+  'use strict';
+  const $ = id => document.getElementById(id);
+  const {rows,generated,notes,query} = JSON.parse($('catalog').textContent);
+  function add(parent,tag,text) {
+    const el=document.createElement(tag);
+    if(text!==undefined) el.textContent=text;
+    parent.appendChild(el);return el;
+  }
+  function link(parent,text,url,cls='') {
+    if(!url) return add(parent,'b',text);
+    const a=add(parent,'a',text);
+    a.href=url;a.target='_blank';a.rel='noopener noreferrer';a.className=cls;
+  }
+  const num = n => n?.toLocaleString('en-US') ?? '—';
+  const small = 100*1024**2;
+  const label=[query.keyword,query.tissue,query.organism,query.assay].filter(Boolean).join(' · ');
+  $('title').textContent=label ? 'Datasets matching “'+label+'”' : (query.catalog ? query.catalog+' · Public datasets' : 'Saved datasets');
+  $('date').textContent=generated;
+  for (const [value, description] of [[rows.length,'saved datasets'],[rows.filter(r=>r.asset).length,'listed H5AD files'],[rows.filter(r=>r.size>0 && r.size<=small).length,'files ≤ 100 MiB']]) {
+    const item=add($('counts'),'span'); add(item,'b',num(value)); item.append(description);
+  }
+  const choices=(r,key)=>key==='assay'?r.assays:[r.species];
+  for(const key of ['species','assay']) {
+    for (const text of [...new Set(rows.flatMap(r=>choices(r,key)).filter(Boolean))].sort()) add($(key),'option',text).value=text;
+  }
+  add($('notes'),'p','The saved rows can be a filtered subset. A source that failed or returned zero rows has no entries here.');
+  add($('notes'),'p',JSON.stringify(query));
+  for (const [source,messages] of Object.entries(notes)) add($('notes'),'p',source+' · '+(messages.join(' ') || 'No additional notices.'));
+  const searchable=rows.map(r=>[r.id,r.title,r.tissue,r.collection,r.source,r.publication,r.species,
+    r.assay,r.cells,r.disease,r.doi,r.asset].join(' ').toLowerCase());
+  let result=[],rendered=0;
+  $('download').onclick=()=>{
+    const quote=v=>'"'+(typeof v==='string' && /^\s*[=+@-]/.test(v)?"'":'')+
+      String(v??'').replaceAll('"','""')+'"';
+    const lines=['source,dataset_id,title,organism,assay,tissue,disease,reported_rows,listed_bytes,doi,collection,portal,listed_h5ad,catalog_generated_utc'];
+    for(const r of result) lines.push([r.source,r.id,r.title,r.species,r.assay,r.tissue,r.disease,r.count,
+      r.size,r.doi,r.collection,r.portal,r.asset,generated].map(quote).join(','));
+    const url=URL.createObjectURL(new Blob(['\uFEFF'+lines.join('\r\n')+'\r\n'],{type:'text/csv;charset=utf-8'}));
+    const a=document.createElement('a');
+    a.href=url;a.download='selected-datasets.csv';a.click();
+    setTimeout(()=>URL.revokeObjectURL(url),10000);
+  };
+  function draw() {
+    const q=$('search').value.trim().toLowerCase(), limit=Number($('size').value)*1024**2;
+    result=rows.filter((r,i)=>(!q || searchable[i].includes(q)) &&
+        ['species','assay'].every(k=>!$(k).value || choices(r,k).includes($(k).value)) &&
+        (!limit || (r.size>0 && r.size<=limit)));
+    if($('sort').value==='size') result.sort((a,b)=>(a.size??Infinity)-(b.size??Infinity));
+    if($('sort').value==='count') result.sort((a,b)=>(b.count??-1)-(a.count??-1));
+    $('status').textContent=num(result.length)+' of '+num(rows.length)+' datasets'+(limit?' · Unknown sizes hidden':'')+
+      (result.length?'':' · Clear a filter or reset the search.');
+    $('download').disabled=!result.length;
+    $('body').replaceChildren();
+    document.querySelector('.results').scrollTop=0;
+    rendered=0;more();
+  }
+  function more(){
+    const body=$('body');
+    const batch=result.slice(rendered,rendered+250);
+    for (const r of batch) {
+      const tr=add(body,'tr'), title=add(tr,'td');
+      link(title,r.title,r.portal);
+      add(title,'small',[r.publication,r.collection].filter(Boolean).join(' · ') || r.id);
+      const assay=add(tr,'td',r.assay||'—');
+      add(assay,'small',[r.species,r.tissue].filter(Boolean).join(' · '));
+      if(r.cells || r.disease) {
+        const detail=add(assay,'details');
+        add(detail,'summary','Cell types & disease');
+        if(r.cells) add(detail,'p',r.cells);
+        if(r.disease) add(detail,'p',r.disease);
+      }
+      add(tr,'td',num(r.count));
+      add(tr,'td',!r.size?'—':r.size>=1024**3?(r.size/1024**3).toFixed(2)+' GiB':(r.size/1024**2).toFixed(2)+' MiB');
+      const access=add(tr,'td');
+      if(r.asset) link(access,'Get H5AD',r.asset,'product');
+      else add(access,'span',r.access);
+      add(access,'small',r.source);
+    }
+    rendered+=batch.length;
+    $('more').hidden=rendered>=result.length;
+    $('more').textContent='Show more · '+num(result.length-rendered)+' remaining';
+  }
+  $('more').onclick=more;
+  for(const el of document.querySelectorAll('input,select')) el.addEventListener('input',draw);
+  $('reset').onclick=()=>{document.querySelectorAll('input,select').forEach(el=>el.value=el.id==='sort'?'saved':'');draw();};
+  draw();
+})();
+</script>
+</main></body></html>

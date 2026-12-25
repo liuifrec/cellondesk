@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import html
 import importlib.util
 import json
 import sys
@@ -16,10 +17,11 @@ from .desktop_tasks import run_read_task, run_task
 from .h5ad_compat import H5ADInspection
 from .h5ad_report import validate_export_destination, write_h5ad_report
 from .manifest import write_hubmap_manifest
+from .modality import PROFILE_LABELS
 from .models import DataAsset, DatasetRecord
 from .report import write_html_report
 from .scientific_formats import inspect_scientific
-from .sources.cellxgene_discover import CellxGeneDiscoverClient
+from .sources.cellxgene_discover import DISCOVER_INDEX_URL, CellxGeneDiscoverClient
 from .sources.census import CensusGenePreview, CensusQuery, preview_census_gene
 from .sources.hubmap import SPATIAL_DATASET_TYPES, HuBMAPClient
 from .sources.ucsc_cellbrowser import UCSCCellBrowserClient
@@ -28,32 +30,133 @@ CELLXGENE_DISCOVER_URL = "https://cellxgene.cziscience.com/datasets"
 CELLXGENE_CENSUS_URL = "https://chanzuckerberg.github.io/cellxgene-census/"
 
 
-def main(*, smoke_test: bool = False) -> None:
-    try:
-        from PySide6.QtCore import Qt, QTimer
-        from PySide6.QtWidgets import (
-            QApplication,
-            QComboBox,
-            QFileDialog,
-            QFormLayout,
-            QHBoxLayout,
-            QInputDialog,
-            QLabel,
-            QLineEdit,
-            QMainWindow,
-            QMessageBox,
-            QPushButton,
-            QSpinBox,
-            QSplitter,
-            QTableWidget,
-            QTableWidgetItem,
-            QTabWidget,
-            QTextEdit,
-            QVBoxLayout,
-            QWidget,
+def _short(value: str, limit: int = 90) -> str:
+    """Bound user-supplied names and messages before handing them to Qt."""
+    return " ".join(value[:limit].split()) + ("…" if len(value) > limit else "")
+
+
+def _names(values: list[str], limit: int = 8) -> str:
+    shown = ", ".join(_short(v, 48) for v in values[:limit])
+    return shown + (f" and {len(values) - limit} more" if len(values) > limit else "")
+
+
+def _review_summary(result: H5ADInspection) -> str:
+    """Render a bounded set of summaries. Never walk the raw arrays or serialize the report."""
+    sections = []
+
+    def section(title: str, lines: list[str]) -> None:
+        content = "<br>".join(html.escape(line) for line in lines)
+        sections.append(f"<h3>{html.escape(title)}</h3><p>{content}</p>")
+
+    sample = result.obs_sample
+    scientific = result.scientific
+    notes = result.warnings[:6]
+    if result.provenance and not result.provenance.source_stat_unchanged:
+        section("Source changed", ["Inspect the file again before using these results."])
+    if result.marker_panel:
+        panel = result.marker_panel
+        marker_lines = [
+            (
+                f"{len(panel.features)} matched in {_short(panel.matrix_source)} · "
+                f"{len(panel.row_indices):,} of {result.n_obs:,} observations"
+            ),
+            _names([feature.label for feature in panel.features], 24) or "No matches",
+            *[_short(w, 200) for w in panel.warnings[:4]],
+        ]
+        if len(panel.warnings) > 4:
+            marker_lines.append(f"See the exported report for {len(panel.warnings) - 4} more notes.")
+        section("Marker panel", marker_lines)
+
+    coverage = [f"{len(result.obs_columns)} of {len(result.obs_column_names)} fields summarized"]
+    if sample:
+        count = len(sample.row_indices)
+        coverage.insert(0, f"{count:,} of {sample.total_rows:,} rows used for metadata summaries")
+        if count < sample.total_rows:
+            coverage.append("Evenly spaced sample. Rare categories can be missed.")
+    column = next((c for c in result.obs_columns if c.name == result.likely_annotation), None)
+    if column:
+        if column.numeric:
+            if column.numeric.median is not None:
+                coverage.append(f"Median {_short(column.name)} · {column.numeric.median:,.4g}")
+        else:
+            labels = [
+                f"“{_short(v.value, 48)}” ({v.count:,})"
+                for v in column.top_values
+                if not v.is_missing
+            ]
+            if labels:
+                coverage.append(f"Top {_short(column.name)} labels · " + " · ".join(labels[:5]))
+        if column.missing_values is not None:
+            coverage.append(f"{column.missing_values:,} missing values in {_short(column.name)}")
+    if result.obs_column_names:
+        coverage.append("Observation fields · " + _names(result.obs_column_names))
+    section("Observation metadata", coverage)
+
+    if scientific:
+        profile_labels = [
+            f"{PROFILE_LABELS.get(p.profile, p.profile)} ({p.state})" for p in scientific.profiles
+        ]
+        available = list(
+            dict.fromkeys(c.title for c in scientific.capabilities if c.state == "available")
         )
-    except ImportError as exc:
-        raise SystemExit('Install GUI dependencies with: pip install "cellondesk[gui]"') from exc
+        views = ["Profiles · " + (", ".join(profile_labels) or "Unclassified")]
+        if available:
+            views.append("Available · " + ", ".join(available))
+        for embedding in result.embeddings:
+            views.append(
+                f"{_short(embedding.key)} · {len(embedding.sampled_points):,} plotted "
+                f"of {embedding.total_points:,} rows"
+            )
+        section("Dashboard views", views)
+        if scientific.modules:
+            modules = [
+                f"{_short(m.name)} · {m.observations:,} observations × {m.features:,} features"
+                for m in scientific.modules
+            ]
+            maps = [
+                f"{_short(c.module)} / {c.axis} · {c.state.replace('_', ' ')} "
+                f"({c.checked:,} of {c.total:,} checked)"
+                for c in scientific.correspondence
+            ]
+            section(
+                "MuData modules and axis maps",
+                modules + maps + ["Map checks do not establish biological pairing."],
+            )
+        notes += scientific.warnings[:4]
+    note_count = len(result.warnings) + (len(scientific.warnings) if scientific else 0)
+    if notes:
+        section(
+            f"Checks and limitations · showing {len(notes)} of {note_count}",
+            [_short(note, 260) for note in notes],
+        )
+    return "".join(sections)
+
+
+def _create_window():
+    """Build a desktop window in an existing QApplication."""
+    from PySide6.QtCore import QSignalBlocker, Qt, QUrl
+    from PySide6.QtGui import QDesktopServices
+    from PySide6.QtWidgets import (
+        QCheckBox,
+        QComboBox,
+        QFileDialog,
+        QFormLayout,
+        QHBoxLayout,
+        QInputDialog,
+        QLabel,
+        QLineEdit,
+        QMainWindow,
+        QMessageBox,
+        QPushButton,
+        QSpinBox,
+        QSplitter,
+        QTableWidget,
+        QTableWidgetItem,
+        QTabWidget,
+        QTextEdit,
+        QVBoxLayout,
+        QWidget,
+    )
 
     from .discovery_gui import DiscoveryWidget
 
@@ -61,6 +164,29 @@ def main(*, smoke_test: bool = False) -> None:
         def __init__(self) -> None:
             super().__init__()
             self.setWindowTitle(f"CellOnDesk {__version__}")
+            self.setStyleSheet("""
+                QTabBar::tab { padding: 8px 12px; }
+                QTabBar::tab:selected { border-bottom: 3px solid #13847c; font-weight: bold; }
+                QLineEdit, QComboBox, QSpinBox { min-height: 25px; }
+                QPushButton { min-height: 24px; padding: 1px 7px; }
+                QPushButton#primaryAction { font-weight: bold; padding: 2px 12px; }
+                QPushButton#primaryAction:enabled {
+                    background: #096e69; color: white; border: 1px solid #096e69;
+                    border-radius: 4px;
+                }
+                QPushButton#primaryAction:hover:enabled { background: #075953; }
+                QPushButton#primaryAction:focus { border: 2px solid #e39b3e; }
+                QGroupBox#startCard {
+                    border: 1px solid #91b9b8; border-radius: 8px;
+                    margin-top: 14px; padding: 19px 12px 10px;
+                }
+                QGroupBox#startCard::title {
+                    subcontrol-origin: margin; subcontrol-position: top left;
+                    margin-left: 13px; padding: 4px 8px; font-weight: bold;
+                    color: white; background: #185759; border-radius: 3px;
+                }
+                QTableView { selection-background-color: #146d70; selection-color: white; }
+            """)
             self.resize(1380, 840)
             self.records: list[DatasetRecord] = []
             self.cellxgene_records: list[DatasetRecord] = []
@@ -71,6 +197,10 @@ def main(*, smoke_test: bool = False) -> None:
 
             self.tabs = QTabWidget()
             self.discovery = DiscoveryWidget(self)
+            self.discovery.local_requested.connect(self.open_local)
+            self.discovery.demo_requested.connect(self.try_demo)
+            self.discovery.kidney_requested.connect(lambda: self.try_demo(kidney=True))
+            self.discovery.csv_button.clicked.connect(self.export_shortlist)
             self.discovery.resolve_requested.connect(self.resolve_discovery_files)
             self.discovery.manifest_requested.connect(self.export_discovery_manifest)
             self.discovery.portal_requested.connect(
@@ -81,6 +211,23 @@ def main(*, smoke_test: bool = False) -> None:
             self.tabs.addTab(self._build_cellxgene_tab(), "CELLxGENE")
             self.tabs.addTab(self._build_ucsc_tab(), "UCSC Cell Browser")
             self.tabs.addTab(self._build_h5ad_tab(), "Local H5AD / H5MU")
+            self.demo_button = QPushButton("Try demo")
+            self.demo_button.setToolTip(
+                "Save and open an offline dashboard with synthetic data. No input file required."
+            )
+            self.demo_button.clicked.connect(self.try_demo)
+            self.kidney_button = QPushButton("Kidney example ↓ 4.2 MiB")
+            self.kidney_button.setToolTip(
+                "Download a public mouse kidney Slide-seqV2 file from CELLxGENE, "
+                "verify its checksum and open a local marker dashboard. Only the report is kept."
+            )
+            self.kidney_button.clicked.connect(lambda: self.try_demo(kidney=True))
+            demos = QWidget()
+            actions = QHBoxLayout(demos)
+            actions.setContentsMargins(0, 0, 0, 0)
+            actions.addWidget(self.demo_button)
+            actions.addWidget(self.kidney_button)
+            self.tabs.setCornerWidget(demos)
             self.setCentralWidget(self.tabs)
             self.statusBar().showMessage("Ready")
 
@@ -102,7 +249,10 @@ def main(*, smoke_test: bool = False) -> None:
                 QMessageBox.critical(self, "File lookup failed", str(exc))
                 return
             direct = [asset for asset in assets if not asset.raw.get("transfer_method")]
-            if record.source != "CELLxGENE Discover":
+            if (
+                record.source != "CELLxGENE Discover"
+                or record.provenance.get("metadata_url") == DISCOVER_INDEX_URL
+            ):
                 record.asset_status = "verified" if direct else "checked_no_direct"
                 if direct and "Direct download (verified)" not in record.acquisition_methods:
                     record.acquisition_methods.append("Direct download (verified)")
@@ -111,6 +261,30 @@ def main(*, smoke_test: bool = False) -> None:
                 self._no_assets(record, "No direct files found among checked candidates. This is not proof of transfer-only access.")
                 return
             self._download_asset_choice(assets, f"{record.source} files")
+
+        def export_shortlist(self) -> None:
+            from .shortlist import write_catalog, write_shortlist
+
+            rows = self.discovery.displayed_records()
+            if not rows:
+                return
+            filename, selected_type = QFileDialog.getSaveFileName(
+                self, "Save visible discovery results", "cellondesk-results", "Interactive HTML (*.html);;CSV files (*.csv)"
+            )
+            if not filename:
+                return
+            try:
+                destination = Path(filename)
+                if not destination.suffix:
+                    destination = destination.with_suffix(".csv" if "csv" in selected_type else ".html")
+                    if destination.exists():
+                        raise ValueError("Choose the full filename to confirm replacing an existing file.")
+                writer = write_catalog if destination.suffix.casefold() == ".html" else write_shortlist
+                run_task(self, "Saving results", lambda _c, _p: writer(rows, destination))
+            except (OSError, ValueError) as exc:
+                QMessageBox.critical(self, "Could not save results", str(exc))
+                return
+            self.statusBar().showMessage(f"Saved {len(rows)} visible results to {destination}")
 
         def export_discovery_manifest(self, record: DatasetRecord) -> None:
             filename, _ = QFileDialog.getSaveFileName(
@@ -369,63 +543,216 @@ def main(*, smoke_test: bool = False) -> None:
         def _build_h5ad_tab(self) -> QWidget:
             root = QWidget()
             layout = QVBoxLayout(root)
+            heading = QLabel("Inspect a local dataset")
+            heading.setStyleSheet("font-size: 22px; font-weight: 600; margin: 8px 0;")
+            layout.addWidget(heading)
             controls = QHBoxLayout()
+            choose_button = QPushButton("Choose H5AD / H5MU")
             self.h5ad_file_label = QLineEdit()
             self.h5ad_file_label.setReadOnly(True)
-            self.h5ad_file_label.setPlaceholderText("Choose or download a native .h5ad / .h5mu file")
-            self.h5ad_annotation = QLineEdit()
-            self.h5ad_annotation.setPlaceholderText("Optional obs annotation, e.g. cell_type")
+            self.h5ad_file_label.setPlaceholderText(
+                "Choose or download a native .h5ad / .h5mu file"
+            )
+            self.h5ad_inspect_button = QPushButton("Inspect")
+            self.h5ad_inspect_button.setObjectName("primaryAction")
+            self.h5ad_inspect_button.setEnabled(False)
+            controls.addWidget(choose_button)
+            controls.addWidget(self.h5ad_file_label, 1)
+            controls.addWidget(self.h5ad_inspect_button)
+            layout.addLayout(controls)
+
+            options = QHBoxLayout()
+            self.annotation_choices = QComboBox()
+            self.annotation_choices.setEditable(True)
+            self.annotation_choices.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
+            self.annotation_choices.setToolTip(
+                "Select a field after inspecting or type its exact name. "
+                "The list suggests up to 250 fields. Leave blank to auto-detect."
+            )
+            self.h5ad_annotation = self.annotation_choices.lineEdit()
+            self.h5ad_annotation.setPlaceholderText("Auto-detect or enter a field")
             self.h5ad_max_points = QSpinBox()
             self.h5ad_max_points.setRange(100, 50000)
             self.h5ad_max_points.setValue(5000)
-            choose_button = QPushButton("Choose H5AD / H5MU")
-            inspect_button = QPushButton("Inspect")
-            html_button = QPushButton("Export HTML")
-            json_button = QPushButton("Export JSON")
-            for widget in (
-                choose_button,
-                self.h5ad_file_label,
-                QLabel("Annotation"),
-                self.h5ad_annotation,
-                QLabel("Max points"),
-                self.h5ad_max_points,
-                inspect_button,
-                html_button,
-                json_button,
-            ):
-                controls.addWidget(widget)
-            layout.addLayout(controls)
-            profile_controls = QHBoxLayout()
-            profile_controls.addWidget(QLabel("Manual scientific profile(s), optional"))
             self.h5ad_modality = QLineEdit()
-            self.h5ad_modality.setPlaceholderText("Comma-separated: rna, atac, spatial_transcriptomics, spatial_proteomics, multiomics, spatial_metabolomics")
-            self.h5ad_modality.setToolTip("Recorded interpretation only; never supplies missing data, units, transforms or cell correspondence.")
-            profile_controls.addWidget(self.h5ad_modality)
-            layout.addLayout(profile_controls)
+            self.h5ad_modality.setPlaceholderText("Optional, e.g. rna, atac")
+            self.h5ad_modality.setToolTip(
+                "Comma-separated profiles: "
+                + ", ".join(PROFILE_LABELS)
+                + ". Manual interpretation cannot supply missing data, units, transforms or pairing."
+            )
+            options.addWidget(QLabel("Annotation"))
+            options.addWidget(self.annotation_choices, 2)
+            options.addWidget(QLabel("Max points"))
+            options.addWidget(self.h5ad_max_points)
+            options.addWidget(QLabel("Manual profiles"))
+            options.addWidget(self.h5ad_modality, 2)
+            layout.addLayout(options)
+
+            markers = QHBoxLayout()
+            self.h5ad_markers = QLineEdit()
+            self.h5ad_markers.setPlaceholderText("Optional H5AD features, e.g. CD3D, MS4A1, LYZ")
+            self.h5ad_markers.setToolTip(
+                "Enter up to 24 comma-separated features. Compare by annotation and explore "
+                "overlays in the offline HTML dashboard. Samples at most 5,000 observations."
+            )
+            self.layer_choices = QComboBox()
+            self.layer_choices.setEditable(True)
+            self.layer_choices.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
+            self.h5ad_layer = self.layer_choices.lineEdit()
+            self.h5ad_layer.setPlaceholderText("X (default)")
+            self.layer_choices.setToolTip(
+                "Marker panel only. Leave blank to use X. The list suggests up to 250 layers."
+            )
+            markers.addWidget(QLabel("Marker panel"))
+            markers.addWidget(self.h5ad_markers, 3)
+            markers.addWidget(QLabel("Layer"))
+            markers.addWidget(self.layer_choices, 1)
+            layout.addLayout(markers)
 
             summary = QWidget()
             summary_form = QFormLayout(summary)
-            self.h5ad_shape_label = QLabel("—")
-            self.h5ad_matrix_label = QLabel("—")
-            self.h5ad_layers_label = QLabel("—")
-            self.h5ad_embeddings_label = QLabel("—")
-            self.h5ad_annotation_label = QLabel("—")
-            summary_form.addRow("Shape", self.h5ad_shape_label)
-            summary_form.addRow("Matrix", self.h5ad_matrix_label)
-            summary_form.addRow("Layers", self.h5ad_layers_label)
-            summary_form.addRow("Embeddings", self.h5ad_embeddings_label)
-            summary_form.addRow("Detected annotation", self.h5ad_annotation_label)
+            self.h5ad_shape_label = QLabel()
+            self.h5ad_matrix_label = QLabel()
+            self.h5ad_layers_label = QLabel()
+            self.h5ad_embeddings_label = QLabel()
+            self.h5ad_annotation_label = QLabel()
+            for key, label in (
+                ("Shape", self.h5ad_shape_label),
+                ("Matrix", self.h5ad_matrix_label),
+                ("Layers", self.h5ad_layers_label),
+                ("Embedding previews", self.h5ad_embeddings_label),
+                ("Selected annotation", self.h5ad_annotation_label),
+            ):
+                label.setTextFormat(Qt.TextFormat.PlainText)
+                label.setWordWrap(True)
+                summary_form.addRow(key, label)
+            self.h5ad_summary = summary
             layout.addWidget(summary)
-
             self.h5ad_details = QTextEdit()
             self.h5ad_details.setReadOnly(True)
-            layout.addWidget(self.h5ad_details)
+            self.h5ad_details.document().setDocumentMargin(12)
+            layout.addWidget(self.h5ad_details, 1)
+
+            actions = QHBoxLayout()
+            self.h5ad_html_button = QPushButton("Export HTML")
+            self.h5ad_html_button.setObjectName("primaryAction")
+            self.h5ad_json_button = QPushButton("Export JSON")
+            self.h5ad_open_export = QCheckBox("Open HTML after saving")
+            actions.addWidget(self.h5ad_html_button)
+            actions.addWidget(self.h5ad_json_button)
+            actions.addWidget(self.h5ad_open_export)
+            privacy = QLabel(
+                "Exports include the local path and sampled metadata. Review before sharing."
+            )
+            privacy.setWordWrap(True)
+            actions.addWidget(privacy, 1)
+            layout.addLayout(actions)
 
             choose_button.clicked.connect(self.choose_h5ad)
-            inspect_button.clicked.connect(self.inspect_h5ad_file)
-            html_button.clicked.connect(self.export_h5ad_html)
-            json_button.clicked.connect(self.export_h5ad_json)
+            self.h5ad_inspect_button.clicked.connect(self.inspect_h5ad_file)
+            self.h5ad_html_button.clicked.connect(self.export_h5ad_html)
+            self.h5ad_json_button.clicked.connect(self.export_h5ad_json)
+            self.h5ad_max_points.valueChanged.connect(self._clear_inspection)
+            for field in (
+                self.h5ad_annotation,
+                self.h5ad_modality,
+                self.h5ad_markers,
+                self.h5ad_layer,
+            ):
+                field.textChanged.connect(self._clear_inspection)
+            self._clear_inspection()
             return root
+
+        def _clear_inspection(self) -> None:
+            self.h5ad_inspection = None
+            self.h5ad_inspect_button.setEnabled(self.h5ad_path is not None)
+            is_h5ad = self.h5ad_path is not None and self.h5ad_path.suffix.casefold() == ".h5ad"
+            self.h5ad_markers.setEnabled(is_h5ad)
+            self.layer_choices.setEnabled(is_h5ad)
+            self.h5ad_summary.hide()
+            self.h5ad_html_button.setEnabled(False)
+            self.h5ad_json_button.setEnabled(False)
+            if self.h5ad_path:
+                self.statusBar().showMessage("Click Inspect to refresh the preview.")
+            heading = (
+                "Click Inspect to refresh the preview"
+                if self.h5ad_path
+                else "Choose a file and click Inspect"
+            )
+            self.h5ad_details.setHtml(
+                f"<h3>{heading}</h3>"
+                "<p>Start with the default settings. The file stays on your computer "
+                "and is opened read-only. Inspection uses bounded samples.</p>"
+                "<p>After inspection, pick a metadata field from Annotation. For an H5AD, "
+                "enter up to 24 markers and optionally select a layer. Click Inspect again "
+                "to refresh the preview.</p>"
+                "<p>Export HTML for an interactive offline dashboard or JSON for the full "
+                "inspection record.</p>"
+                "<p>Use Try demo to explore a synthetic example without a data file.</p>"
+            )
+
+        def _select_local_file(self, path: Path) -> None:
+            self.h5ad_path = path
+            self.h5ad_file_label.setText(str(path))
+            for box in (self.annotation_choices, self.layer_choices):
+                box.clear()
+                box.clearEditText()
+            self.h5ad_markers.clear()
+            self.h5ad_modality.clear()
+            self._clear_inspection()
+            self.statusBar().showMessage("Ready to inspect " + path.name)
+
+        @staticmethod
+        def _set_choices(box: QComboBox, values: list[str]) -> None:
+            # Preserve free-text input. Suggestions must never alter an inspection's parameters.
+            editor = box.lineEdit()
+            text = editor.text()
+            with QSignalBlocker(editor):
+                box.clear()
+                box.addItem("")
+                box.addItems([name for name in values[:250] if len(name) <= 160])
+                index = box.findText(text)
+                if index >= 0:
+                    box.setCurrentIndex(index)
+                else:
+                    box.setEditText(text)
+
+        def _open_dashboard(self, destination: Path) -> None:
+            url = QUrl.fromLocalFile(str(destination.absolute()))
+            if not QDesktopServices.openUrl(url):
+                QMessageBox.information(self, "Open manually", f"Dashboard saved to {destination}")
+
+        def try_demo(self, *, kidney: bool = False) -> None:
+            filename, _ = QFileDialog.getSaveFileName(
+                self,
+                "Download CELLxGENE kidney example and save HTML" if kidney else "Save and open synthetic demo",
+                "cellondesk-kidney.html" if kidney else "cellondesk-demo.html",
+                "HTML files (*.html)",
+            )
+            if not filename:
+                return
+            destination = Path(filename)
+            try:
+                if destination.suffix.casefold() != ".html":
+                    raise ValueError("Choose a file ending in .html for the demo dashboard.")
+                from .demo import write_demo, write_kidney_demo
+
+                if kidney:
+                    run_task(
+                        self, "Downloading and checking the public kidney example",
+                        lambda c, p: write_kidney_demo(destination, cancelled=c, progress=p),
+                        cancellable=True,
+                    )
+                else:
+                    run_task(self, "Building demo dashboard", lambda _c, _p: write_demo(destination))
+            except DownloadCancelled:
+                self.statusBar().showMessage("Cancelled. No example saved.")
+                return
+            except (ImportError, OSError, RuntimeError, ValueError, httpx.HTTPError) as exc:
+                QMessageBox.critical(self, "Could not create demo", str(exc))
+                return
+            self._open_dashboard(destination)
 
         def search_hubmap(self) -> None:
             criteria = {
@@ -758,14 +1085,7 @@ def main(*, smoke_test: bool = False) -> None:
                 QMessageBox.information(self, "Download complete", f"Saved:\n{destination}")
 
         def _use_downloaded_h5ad(self, path: Path) -> None:
-            self.h5ad_path = path
-            self.h5ad_file_label.setText(str(path))
-            self.h5ad_inspection = None
-            self.h5ad_details.clear()
-            for label in (self.h5ad_shape_label, self.h5ad_matrix_label,
-                          self.h5ad_layers_label, self.h5ad_embeddings_label,
-                          self.h5ad_annotation_label):
-                label.setText("Not inspected")
+            self._select_local_file(path)
             self.tabs.setCurrentIndex(4)
             answer = QMessageBox.question(
                 self,
@@ -805,58 +1125,85 @@ def main(*, smoke_test: bool = False) -> None:
             else:
                 details.clear()
 
+        def open_local(self) -> None:
+            self.tabs.setCurrentIndex(4)
+            self.choose_h5ad()
+
         def choose_h5ad(self) -> None:
             filename, _ = QFileDialog.getOpenFileName(
                 self, "Choose a scientific file", "", "H5AD / MuData files (*.h5ad *.h5mu);;All files (*)"
             )
             if not filename:
                 return
-            self.h5ad_path = Path(filename)
-            self.h5ad_file_label.setText(filename)
-            self.h5ad_inspection = None
-            self.h5ad_details.clear()
-            for label in (self.h5ad_shape_label, self.h5ad_matrix_label,
-                          self.h5ad_layers_label, self.h5ad_embeddings_label,
-                          self.h5ad_annotation_label):
-                label.setText("Not inspected")
+            self._select_local_file(Path(filename))
 
         def inspect_h5ad_file(self) -> None:
             if self.h5ad_path is None:
-                QMessageBox.information(self, "No file selected", "Choose or download an H5AD / H5MU file first.")
+                QMessageBox.information(
+                    self, "No file selected", "Choose or download an H5AD / H5MU file first."
+                )
                 return
             source = self.h5ad_path
             annotation = self.h5ad_annotation.text().strip() or None
             max_points = self.h5ad_max_points.value()
-            profiles = [value.strip() for value in self.h5ad_modality.text().split(",") if value.strip()]
+            profiles = [
+                value.strip() for value in self.h5ad_modality.text().split(",") if value.strip()
+            ]
+            marker_options = {}
+            markers = self.h5ad_markers.text().strip()
+            if markers and source.suffix.casefold() == ".h5ad":
+                marker_options = {
+                    "markers": markers,
+                    "layer": self.h5ad_layer.text().strip() or None,
+                }
+            self._clear_inspection()
             try:
                 self.h5ad_inspection = run_read_task(
-                    self, "Inspecting native scientific file",
-                    lambda: inspect_scientific(source, annotation=annotation, max_points=max_points, modality_override=profiles),
+                    self,
+                    "Inspecting native scientific file",
+                    lambda: inspect_scientific(
+                        source,
+                        annotation=annotation,
+                        max_points=max_points,
+                        modality_override=profiles,
+                        **marker_options,
+                    ),
                 )
-            except (OSError, RuntimeError, ValueError) as exc:
+            except (OSError, RuntimeError, ValueError, KeyError, TypeError, IndexError) as exc:
                 QMessageBox.critical(self, "Scientific inspection failed", str(exc))
                 return
 
             result = self.h5ad_inspection
             self.h5ad_shape_label.setText(
+                f"{result.storage_format} · {format_bytes(result.file_size_bytes)} · "
                 f"{result.n_obs:,} observations × {result.n_vars:,} variables"
             )
             matrix = result.matrix
-            matrix_text = f"{matrix.encoding}; shape {matrix.shape[0]:,} × {matrix.shape[1]:,}"
+            matrix_text = _short(matrix.encoding)
+            if result.storage_format == "H5AD":
+                matrix_text += f" · shape {matrix.shape[0]:,} × {matrix.shape[1]:,}"
             if matrix.nnz is not None:
-                matrix_text += f"; {matrix.nnz:,} stored entries"
+                matrix_text += f" · {matrix.nnz:,} stored entries"
             self.h5ad_matrix_label.setText(matrix_text)
-            self.h5ad_layers_label.setText(", ".join(result.layers) or "None")
-            self.h5ad_embeddings_label.setText(", ".join(result.obsm) or "None")
-            self.h5ad_annotation_label.setText(result.likely_annotation or "None detected")
-            self.h5ad_details.setPlainText(result.model_dump_json(indent=2))
+            empty = "None" if result.storage_format == "H5AD" else "No global preview"
+            self.h5ad_layers_label.setText(_names(result.layers) or empty)
+            self.h5ad_embeddings_label.setText(_names([e.key for e in result.embeddings]) or empty)
+            self.h5ad_annotation_label.setText(_short(result.likely_annotation or "None detected"))
+            self._set_choices(self.annotation_choices, result.obs_column_names)
+            self._set_choices(self.layer_choices, result.layers)
+            self.h5ad_details.setHtml(_review_summary(result))
+            self.h5ad_summary.show()
+            self.h5ad_html_button.setEnabled(True)
+            self.h5ad_json_button.setEnabled(True)
             self.statusBar().showMessage(
-                f"Inspected {result.file_name}: {len(result.embeddings)} previewable embeddings"
+                f"Inspected {result.file_name} · Export HTML to explore the offline dashboard."
             )
 
         def _require_h5ad_inspection(self) -> H5ADInspection | None:
             if self.h5ad_inspection is None:
-                QMessageBox.information(self, "Nothing to export", "Inspect an H5AD / H5MU file first.")
+                QMessageBox.information(
+                    self, "Nothing to export", "Inspect an H5AD / H5MU file first."
+                )
             return self.h5ad_inspection
 
         def export_h5ad_html(self) -> None:
@@ -870,10 +1217,19 @@ def main(*, smoke_test: bool = False) -> None:
                 "HTML files (*.html)",
             )
             if filename:
+                destination = Path(filename)
                 try:
-                    write_h5ad_report(result, Path(filename))
-                except (OSError, ValueError) as exc:
-                    QMessageBox.critical(self, "H5AD export failed", str(exc))
+                    run_task(
+                        self,
+                        "Saving offline dashboard",
+                        lambda _c, _p: write_h5ad_report(result, destination),
+                    )
+                except (OSError, ValueError, RuntimeError) as exc:
+                    QMessageBox.critical(self, "HTML export failed", str(exc))
+                    return
+                self.statusBar().showMessage(f"Saved {destination}")
+                if self.h5ad_open_export.isChecked() and destination.suffix.casefold() == ".html":
+                    self._open_dashboard(destination)
 
         def export_h5ad_json(self) -> None:
             result = self._require_h5ad_inspection()
@@ -886,22 +1242,40 @@ def main(*, smoke_test: bool = False) -> None:
                 "JSON files (*.json)",
             )
             if filename:
-                try:
+
+                def write_json(_cancelled, _progress):
                     destination = validate_export_destination(result, filename)
                     destination.write_text(result.model_dump_json(indent=2), encoding="utf-8")
-                except (OSError, ValueError) as exc:
-                    QMessageBox.critical(self, "H5AD export failed", str(exc))
+
+                try:
+                    run_task(self, "Saving inspection JSON", write_json)
+                except (OSError, ValueError, RuntimeError) as exc:
+                    QMessageBox.critical(self, "JSON export failed", str(exc))
+                    return
+                self.statusBar().showMessage(f"Saved {filename}")
+
+    return Window()
+
+
+def main(*, smoke_test: bool = False) -> None:
+    try:
+        from PySide6.QtCore import QTimer
+        from PySide6.QtWidgets import QApplication
+    except ImportError as exc:
+        raise SystemExit('Install GUI dependencies with: pip install "cellondesk[gui]"') from exc
 
     app = QApplication(sys.argv)
-    window = Window()
+    window = _create_window()
     window.show()
     if smoke_test:
         from importlib.resources import files
 
         # Exercise data-file lookup inside the frozen and installed desktop bundles.
+        assert files("cellondesk").joinpath("report_assets", "catalog.html").is_file()
         assets = files("cellondesk").joinpath("report_assets", "h5ad")
         for name in ("shell.html", "dashboard.css", "core.js", "embeddings.js",
-                     "composition.js", "qc.js", "modalities.js", "dashboard.js"):
+                     "composition.js", "qc.js", "modalities.js", "dashboard.js",
+                     "markers.html", "markers.js"):
             assert assets.joinpath(name).read_text(encoding="utf-8")
         assert window.tabs.count() == 5
         # Exercise the worker/event-loop boundary in the actual packaged app.

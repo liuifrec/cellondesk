@@ -11,10 +11,10 @@
 <header>
   <div class="masthead"><span class="brand">◈ CellOnDesk</span><span class="tag">LOCAL $storage_format · OFFLINE REPORT</span><span class="version">v$version</span></div>
   <h1>$title</h1><p class="filename">$file_name</p>
-  <p>Explore the data you have. Keep the limits in view.</p>
 </header>
 <nav aria-label="Dashboard sections" role="tablist">
   <button id="tab-summary" class="active" data-tab="summary" role="tab" aria-selected="true" aria-controls="summary">Overview</button>
+  $marker_tab
   <button id="tab-embeddings" data-tab="embeddings" role="tab" aria-selected="false" aria-controls="embeddings" tabindex="-1">Embeddings</button>
   <button id="tab-composition" data-tab="composition" role="tab" aria-selected="false" aria-controls="composition" tabindex="-1">Observation composition</button>
   <button id="tab-qc" data-tab="qc" role="tab" aria-selected="false" aria-controls="qc" tabindex="-1">QC &amp; metadata</button>
@@ -39,6 +39,7 @@
     </div>
     <article class="card warning"><h3>Sampling &amp; integrity notes</h3><ul id="inspection-warnings">$warnings</ul><p class="note">Bounded inspection does not validate every value, sparse pointer or cell identity. It does not establish biological or sequencing quality.</p></article>
   </section>
+  $marker_section
   <section id="embeddings" class="tab" role="tabpanel" aria-labelledby="tab-embeddings" hidden>
     <div class="section-heading"><div><p class="eyebrow">02 / EMBEDDINGS</p><h2>Explore observation metadata</h2></div></div>
     <article class="card">

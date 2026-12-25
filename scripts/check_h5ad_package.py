@@ -12,6 +12,7 @@ from cellondesk.scientific_formats import ContainerInspection, inspection_suppor
 
 def main() -> None:
     assert cellondesk.__version__ == version("cellondesk")
+    assert files("cellondesk").joinpath("report_assets", "catalog.html").is_file()
     assets = files("cellondesk").joinpath("report_assets", "h5ad")
     for name in (
         "shell.html",
@@ -22,6 +23,8 @@ def main() -> None:
         "qc.js",
         "modalities.js",
         "dashboard.js",
+        "markers.html",
+        "markers.js",
     ):
         assert assets.joinpath(name).read_text(encoding="utf-8")
     old_record = H5ADInspection(

@@ -241,3 +241,82 @@ def test_modality_facets_and_details_remain_distinct_from_assay_and_verified_fil
     widget.local_text.setText("chromatin")
     assert widget.selected_record() is None and not widget.details.toPlainText()
     assert len(fixture.requests) == requests
+
+
+def test_local_h5ad_size_filter_matches_download_choice_and_sorts_numerically(widget):
+    from cellondesk.sources.cellxgene_discover import advertised_assets
+
+    large = {"url": "https://example.org/a.h5ad", "filesize": 10 * 1024**3}
+    small = {"url": "https://example.org/b.h5ad", "filesize": str(100 * 1024**2)}
+    metadata = {"url": "https://example.org/c.tsv?related=h5ad", "filesize": 24}
+    rows = [
+        DatasetRecord(
+            source="CELLxGENE Discover",
+            dataset_id=str(i),
+            title="Kidney",
+            raw={"assets": assets},
+            asset_status="advertised",
+        )
+        for i, assets in enumerate(([large], [metadata, large, small], [metadata]))
+    ]
+    widget.set_records(rows)
+    column = widget.model.columnCount() - 1
+    assert widget.model.index(1, column).data() == "100.00 MiB"
+    assert widget.model.index(2, column).data() == "Not listed"
+    assert advertised_assets(rows[1])[0].name == "b.h5ad"
+    for order, first in [(Qt.SortOrder.AscendingOrder, "1"), (Qt.SortOrder.DescendingOrder, "0")]:
+        widget.table.sortByColumn(column, order)
+        widget.table.selectRow(0)
+        assert widget.selected_record().dataset_id == first
+        assert widget.proxy.index(2, column).data() == "Not listed"
+    widget.local_size.setCurrentIndex(1)
+    assert widget.selected_record() is None and widget.proxy.rowCount() == 1
+    widget.table.selectRow(0)
+    assert widget.selected_record().dataset_id == "1"
+    assert "100.00 MiB (unverified)" in widget.details.toPlainText()
+    widget.local_text.setText("no such dataset")
+    assert widget.proxy.rowCount() == 0
+    widget.reset_filters.click()
+    assert widget.proxy.rowCount() == 3 and widget.selected_record() is None
+
+
+def test_disease_only_status_reports_skipped_sources(widget, app, tmp_path):
+    fixture = CatalogFixture()
+    widget.service = DiscoveryService(factories=fixture.factories(tmp_path))
+    widget.advanced_toggle.setChecked(True)
+    widget.disease.setText("normal")
+    widget.search_button.click()
+    _finish(app, widget)
+    assert "Skipped" in widget.status_labels["hubmap"].text()
+    assert "Skipped" in widget.status_labels["ucsc"].text()
+    assert widget.model.rowCount() == 1 and len(fixture.requests) == 1
+
+
+def test_size_filter_discloses_display_limit(widget):
+    widget.accept_outcome(
+        SourceOutcome(
+            "cellxgene",
+            records=records()[1:2],
+            stats=SearchStats(returned=1, matched=224, scanned=2311, truncated=True),
+        )
+    )
+    widget.local_size.setCurrentIndex(1)
+    assert widget.size_note.isVisible()
+    assert "223 matches" in widget.size_note.text() and "224" in widget.size_note.text()
+    widget.reset_filters.click()
+    assert not widget.size_note.isVisible()
+
+
+def test_first_run_actions_are_distinct_and_do_not_start_search(widget):
+    from PySide6.QtWidgets import QPushButton
+
+    assert widget.pages.currentWidget() is widget.welcome
+    events = []
+    widget.local_requested.connect(lambda: events.append("local"))
+    widget.demo_requested.connect(lambda: events.append("synthetic"))
+    widget.kidney_requested.connect(lambda: events.append("kidney"))
+    for button in widget.welcome.findChildren(QPushButton):
+        button.click()
+    assert events == ["local", "synthetic", "kidney"]
+    widget.set_records(records())
+    assert widget.pages.currentWidget() is not widget.welcome

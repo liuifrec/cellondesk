@@ -122,6 +122,8 @@ def inspect_h5ad(
     max_column_values: int = 20000,
     max_obs_columns: int = 50,
     max_var_columns: int = 30,
+    markers: str | None = None,
+    layer: str | None = None,
     modality_override: list[str] | tuple[str, ...] | None = None,
 ) -> H5ADInspection:
     """Inspect modern and legacy AnnData H5AD layouts with bounded reads."""
@@ -143,6 +145,8 @@ def inspect_h5ad(
             qualifier = "nonnegative" if minimum == 0 else "positive"
             raise ValueError(f"{name} must be a {qualifier} integer")
 
+    if layer and not markers:
+        raise ValueError("A layer can only be selected with a marker panel.")
     warnings: list[str] = []
     before = source.stat()
     with h5py.File(source, "r") as handle:
@@ -219,7 +223,7 @@ def inspect_h5ad(
             metadata=embedding_metadata,
         )
         warnings.extend(embedding_warnings)
-        from .modality_h5ad import inspect_group
+        from .modality_h5ad import inspect_group, scalar
 
         scientific = inspect_group(
             handle,
@@ -251,6 +255,20 @@ def inspect_h5ad(
             )
         if not embeddings:
             warnings.append("No two-dimensional previewable embedding was found in obsm.")
+        marker_panel = None
+        if markers:
+            from .markers import MAX_ENTRIES, MAX_ROWS, MAX_VARIABLES, read_marker_panel
+
+            marker_panel = read_marker_panel(
+                handle, markers, layer, (n_obs, n_vars), embedding_indices, np
+            )
+            limits.update(marker_rows=MAX_ROWS, marker_entries=MAX_ENTRIES, marker_variables=MAX_VARIABLES)
+            warnings.extend(marker_panel.warnings)
+        try:
+            citation = scalar(handle, "uns/citation")
+        except (KeyError, TypeError, ValueError, IndexError, OSError) as exc:
+            warnings.append(f"Could not read source citation: {exc}.")
+            citation = None
         after = source.stat()
         unchanged = (before.st_size, before.st_mtime_ns, before.st_ino, before.st_dev) == (
             after.st_size,
@@ -283,11 +301,13 @@ def inspect_h5ad(
             obs_sample=obs_sample,
             embedding_metadata=embedding_metadata,
             scientific=scientific,
+            marker_panel=marker_panel,
             provenance=InspectionProvenance(
                 generator_version=__version__,
                 inspected_at=datetime.now(timezone.utc).isoformat(),
                 source_mtime_ns=before.st_mtime_ns,
                 source_stat_unchanged=unchanged,
+                source_citation=citation,
                 encoding_type=_encoding(handle),
                 encoding_version=str(
                     _core._decode_scalar(

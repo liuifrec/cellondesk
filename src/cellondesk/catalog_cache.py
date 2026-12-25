@@ -172,6 +172,16 @@ class CatalogCache:
             if temp:
                 Path(temp).unlink(missing_ok=True)
 
+    def cached(self, url: str, budget: SearchBudget, stats: SearchStats) -> Any | None:
+        """Return only an unexpired cache hit, with no network access."""
+        budget.remaining()
+        entry = self._load(url, budget)
+        if entry and 0 <= self.clock() - entry["fetched_at"] < self.ttl:
+            stats.cache_hits += 1
+            stats.metadata_timestamps[url] = entry["fetched_at"]
+            return entry["payload"]
+        return None
+
     def get(
         self,
         client: httpx.Client,
@@ -180,6 +190,7 @@ class CatalogCache:
         budget: SearchBudget,
         stats: SearchStats,
         refresh: bool = False,
+        request_timeout: float = 10.0,
     ) -> Any:
         budget.remaining()
         entry = self._load(url, budget)
@@ -196,7 +207,7 @@ class CatalogCache:
                 headers["If-Modified-Since"] = entry["last_modified"]
         stats.requests += 1
         with client.stream(
-            "GET", url, headers=headers, timeout=min(10, budget.remaining())
+            "GET", url, headers=headers, timeout=min(request_timeout, budget.remaining())
         ) as resp:
             if resp.status_code == 304 and entry:
                 stats.revalidated += 1

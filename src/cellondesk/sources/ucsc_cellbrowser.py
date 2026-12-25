@@ -107,7 +107,19 @@ class UCSCCellBrowserClient:
         root = self._json()
         if not isinstance(root.get("datasets"), list):
             raise TypeError("UCSC catalog has no dataset list")
-        pending = [(item, "", (), 0, CATALOG_URL) for item in reversed(root["datasets"])]
+
+        def priority(item: Any) -> int:
+            # A cold traversal may expire before reaching the first matching
+            # collection. Visit known hits first, but never exclude an unmatched
+            # parent or use its metadata as evidence about a child.
+            if not isinstance(item, Mapping) or not _matches(
+                item, query=query, organ=organ, organism=organism, assay=assay
+            ):
+                return 2
+            return 0 if "sampleCount" in item and not _collection(item) else 1
+
+        roots = sorted(root["datasets"], key=priority)
+        pending = [(item, "", (), 0, CATALOG_URL) for item in reversed(roots)]
         records = []
         seen = set()
         try:
@@ -134,12 +146,7 @@ class UCSCCellBrowserClient:
                     continue
                 seen.add(path)
                 metadata = dict(item)
-                is_collection = bool(
-                    item.get("isCollection")
-                    or "datasets" in item
-                    or item.get("datasetCount")
-                    or item.get("collectionCount")
-                )
+                is_collection = _collection(item)
                 url = f"{ROOT_URL}/{quote(path, safe='/')}/dataset.json"
                 # sampleCount identifies leaf summaries in the UCSC catalog schema.
                 if is_collection or "sampleCount" not in item:
@@ -158,7 +165,7 @@ class UCSCCellBrowserClient:
                         stats.warn("UCSC pending catalog node limit reached.")
                     pending.extend(
                         (child, path, (*lineage, path), depth + 1, listing_url)
-                        for child in reversed(children[:available])
+                        for child in reversed(sorted(children, key=priority)[:available])
                     )
                     continue
                 stats.scanned += 1
@@ -238,6 +245,15 @@ class UCSCCellBrowserClient:
         return False if result is None else result[0]
 
 
+def _collection(item: Mapping[str, Any]) -> bool:
+    return bool(
+        item.get("isCollection")
+        or "datasets" in item
+        or item.get("datasetCount")
+        or item.get("collectionCount")
+    )
+
+
 def _values(value: Any) -> list[str]:
     if value is None:
         return []
@@ -277,11 +293,15 @@ def _haystack(item: Mapping[str, Any]) -> str:
         "tags",
         "diseases",
         "organisms",
+        "organism",
+        "organ",
+        "tissue",
         "body_parts",
         "bodyParts",
         "projects",
         "sources",
         "assays",
+        "assay",
         "facets",
     )
     return " ".join(text.casefold() for key in interesting for text in _values(item.get(key)))
@@ -357,7 +377,7 @@ def _ucsc_description(name: str) -> str:
 def _normalize(item: Mapping[str, Any], path: str) -> DatasetRecord:
     title = _field(item, "shortLabel", "label", "title") or path
     assay = _field(item, "assays", "assay")
-    organ = _field(item, "body_parts", "bodyParts", "organ")
+    organ = _field(item, "body_parts", "bodyParts", "organ", "tissue")
     organism = _field(item, "organisms", "organism")
     if organism:
         title = f"{title} [{organism}]"
