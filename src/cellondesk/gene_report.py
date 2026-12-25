@@ -65,7 +65,9 @@ def write_gene_expression_report(
     expression: GeneExpressionPreview,
     destination: str | Path,
 ) -> Path:
-    destination = Path(destination)
+    from .h5ad_report import validate_export_destination
+
+    destination = validate_export_destination(inspection, destination)
     destination.write_text(
         render_gene_expression_report(inspection, expression),
         encoding="utf-8",

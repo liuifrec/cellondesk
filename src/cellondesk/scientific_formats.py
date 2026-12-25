@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from ._version import __version__
-from .h5ad_access import _axis_column_names, _axis_index_name, _axis_length, _field
+from .h5ad_access import _axis_column_names, _axis_index_name, _axis_length, _contains_field, _field
 from .h5ad_dashboard import observation_sample
 from .inspection import (
     H5ADInspection,
@@ -71,15 +71,20 @@ def _map_check(handle, module, axis, np):
     if path not in handle:
         return result
     node = handle[path]
-    if not hasattr(node, "dtype") or node.shape != (total,) or node.dtype.kind not in "iu":
+    if (
+        not hasattr(node, "dtype")
+        or node.shape not in ((total,), (total, 1))
+        or node.dtype.kind not in "iu"
+    ):
         return result.model_copy(
             update={
                 "state": "invalid",
-                "reason": "Map must be an integer vector on the global axis.",
+                "reason": "Expected one integer per global row in a vector or a single column.",
             }
         )
     rows = _sample_indices(total, LIMITS["correspondence_rows"], np)
-    values = np.asarray(node[rows])
+    # Select on disk before normalizing the two single-value layouts.
+    values = np.asarray(node[rows]).reshape(-1)
     result.checked = len(rows)
     result.present = int(np.count_nonzero(values))
     result.absent = len(rows) - result.present
@@ -90,6 +95,16 @@ def _map_check(handle, module, axis, np):
                 "reason": "Map contains out-of-range indices; zero is absent, positive values are 1-based.",
             }
         )
+    # Each local row needs a unique global position. Even in a sample we
+    # can sometimes rule this out without reading the remaining positions.
+    unchecked = total - result.checked
+    if result.present + unchecked < child_total:
+        result.state = "invalid"
+        result.reason = (
+            f"At most {result.present + unchecked:,} positions can map to {child_total:,} "
+            "module rows. At least one module row has no global position."
+        )
+        return result
     present = values > 0
     if not np.any(present):
         result.reason = "All inspected map entries are absent; no shared observation/feature correspondence established."
@@ -99,17 +114,22 @@ def _map_check(handle, module, axis, np):
         return result.model_copy(
             update={
                 "state": "invalid",
-                "reason": "Duplicate sampled map targets; correspondence is not one-to-one.",
+                "reason": "Multiple inspected positions map to the same module row.",
             }
         )
     global_index, child_index = _axis_index_name(table), _axis_index_name(child)
-    if not global_index or not child_index:
+    if not _contains_field(table, global_index) or not _contains_field(child, child_index):
         result.reason = "Map ranges checked, but axis identifiers are missing; identity unverified."
         return result
     global_ids = _read_node_values(_field(table, global_index), rows[present], np)
     order = np.argsort(mapped)
     sorted_ids = _read_node_values(_field(child, child_index), mapped[order], np)
-    if any(value is None or not str(value).strip() for value in [*global_ids, *sorted_ids]):
+    if any(
+        value is None
+        or not str(value).strip()
+        or (isinstance(value, (float, np.floating)) and not np.isfinite(value))
+        for value in [*global_ids, *sorted_ids]
+    ):
         result.reason = "Inspected axis identifiers contain missing values; identity unverified."
         return result
     local_ids = [None] * len(mapped)
@@ -122,11 +142,21 @@ def _map_check(handle, module, axis, np):
             "Mapped identifiers disagree; no barcode or feature correspondence asserted."
         )
     elif len(set(map(str, global_ids))) != len(global_ids):
-        result.state = "invalid"
-        result.reason = "Duplicate sampled identifiers are ambiguous; joint comparisons withheld."
+        # MuData permits repeated names. The indices disambiguate positions,
+        # but their labels cannot independently verify the order of those rows.
+        result.reason = "Repeated identifiers prevent independent verification of row identity."
+    elif unchecked:
+        result.state = "sample_consistent"
+        result.reason = (
+            "Inspected indices and identifiers agree. Coverage and uniqueness across "
+            "the full map remain unverified."
+        )
     else:
-        result.state = "verified" if len(rows) == total else "sample_consistent"
-        result.reason = "Map indices and corresponding identifiers agree for inspected entries only; no biological identity or cross-feature relationship inferred."
+        result.state = "verified"
+        result.reason = (
+            "Every module row maps exactly once and its identifier agrees. "
+            "This checks storage correspondence only."
+        )
     return result
 
 
@@ -315,6 +345,8 @@ def inspect_scientific(path: str | Path, **kwargs) -> H5ADInspection:
 
         return inspect_h5ad(source, **kwargs)
     if source.suffix.lower() == ".h5mu":
+        if kwargs.pop("markers", None) or kwargs.pop("layer", None):
+            raise ValueError("Marker panels currently require an H5AD input.")
         return inspect_h5mu(source, **kwargs)
     raise ValueError(
         "Unsupported scientific input format. This version inspects H5AD and native H5MU; SpatialData/Zarr, OME imaging and imzML adapters are planned. No AnnData conversion attempted."

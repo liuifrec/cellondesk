@@ -285,3 +285,190 @@ def test_dataset_html_report_retains_discovery_scope_warning():
     html = render_html_report([record])
     assert "Search coverage is partial" in html
     assert "distributions describe returned records only" in html
+
+
+def test_keyword_kidney_uses_both_hubmap_organs_without_literal_titles(tmp_path):
+    fixture = CatalogFixture()
+    original = fixture.handler
+
+    def handler(request):
+        if "hubmap" not in request.url.host:
+            return original(request)
+        fixture.requests.append(request)
+        organ = request.url.params["origin_samples.organ"]
+        return httpx.Response(200, json=[{"uuid": organ, "title": "Atlas", "organ": organ}])
+
+    fixture.handler = handler
+    outcomes = DiscoveryService(factories=fixture.factories(tmp_path)).search(
+        SearchQuery(keyword="  KIDNEY  ")
+    )
+    assert [[r.dataset_id for r in o.records] for o in outcomes] == [
+        ["LK", "RK"],
+        ["cxg-kidney"],
+        ["unexpected-parent/nested/kidney-child"],
+    ]
+    assert outcomes[0].stats.requests == 2
+    first = outcomes[0].records[0]
+    assert first.provenance["organ_aliases"] == ["LK", "RK"]
+    assert "LK, RK" in first.provenance["search"]["filter_notices"][0]
+    assert first.provenance["search"]["query"]["keyword"] == "  KIDNEY  "
+
+
+def test_hubmap_visium_keyword_and_explicit_filters(tmp_path):
+    fixture = CatalogFixture()
+    service = DiscoveryService(factories=fixture.factories(tmp_path))
+    service.search(SearchQuery(keyword="Visium", tissue="LK", sources=("hubmap",)))
+    assert {r.url.params["dataset_type"] for r in fixture.requests} == {
+        "Visium (with probes)",
+        "Visium (no probes)",
+    }
+    assert {r.url.params["origin_samples.organ"] for r in fixture.requests} == {"LK"}
+    fixture.requests.clear()
+    service.search(SearchQuery(keyword="kidney", tissue="spleen", sources=("hubmap",)))
+    assert [r.url.params["origin_samples.organ"] for r in fixture.requests] == ["SP"]
+
+
+def test_source_specific_search_never_lists_unfiltered_catalogs(tmp_path):
+    fixture = CatalogFixture()
+    service = DiscoveryService(factories=fixture.factories(tmp_path))
+    hubmap, cxg, ucsc = service.search(SearchQuery(disease="normal"))
+    assert len(fixture.requests) == 1
+    assert [r.dataset_id for r in cxg.records] == ["cxg-kidney"]
+    for outcome in (hubmap, ucsc):
+        assert outcome.skipped_reason
+        assert not outcome.records and not outcome.stats.complete
+    with pytest.raises(ValueError, match="Select CELLxGENE"):
+        service.search(SearchQuery(cell_type="T cell", sources=("ucsc",)))
+    assert len(fixture.requests) == 1
+
+
+def test_ucsc_cold_search_prioritizes_matching_leaves_and_collections():
+    paths = []
+
+    def handler(request):
+        paths.append(request.url.path)
+        if request.url.path == "/dataset.json":
+            rows = [
+                {"name": "other", "isCollection": True},
+                {"name": "kidney-parent", "isCollection": True},
+                {"name": "simple", "tissue": "Kidney", "sampleCount": 3},
+            ]
+        elif request.url.path == "/kidney-parent/dataset.json":
+            rows = [{"name": "kidney", "sampleCount": 2}]
+        else:
+            raise SearchStopped("Synthetic timeout on unrelated branch")
+        return httpx.Response(200, json={"datasets": rows})
+
+    with UCSCCellBrowserClient(transport=httpx.MockTransport(handler)) as client:
+        results = client.search_datasets(query="kidney")
+        assert [r.dataset_id for r in results] == ["simple", "kidney-parent/kidney"]
+        assert paths == ["/dataset.json", "/kidney-parent/dataset.json", "/other/dataset.json"]
+        assert results[0].organ == "Kidney"
+        assert not client.last_search.complete
+
+
+def test_cellxgene_feed_can_use_remaining_source_budget():
+    def handler(request):
+        assert 10 < request.extensions["timeout"]["read"] <= 25
+        return httpx.Response(200, json=CELLXGENE)
+
+    with CellxGeneDiscoverClient(
+        transport=httpx.MockTransport(handler), budget=SearchBudget(25)
+    ) as client:
+        assert client.search_datasets(tissue="kidney")[0].dataset_id == "cxg-kidney"
+
+
+def test_cellxgene_timeout_index_preserves_filters_and_checks_version_only_on_request(tmp_path):
+    from cellondesk.sources.cellxgene_discover import DISCOVER_INDEX_URL
+
+    dataset = "20000000-0000-0000-0000-000000000001"
+    version = "30000000-0000-0000-0000-000000000002"
+    entry = {
+        "id": version,
+        "published": True,
+        "is_valid": True,
+        "tombstone": False,
+        "explorer_url": f"https://cellxgene.cziscience.com/e/{dataset}.cxg/",
+        "name": "Kidney",
+        "tissue": [{"label": "kidney"}],
+        "cell_count": 71,
+        "organism": [{"label": "Homo sapiens"}],
+        "assay": [{"label": "Visium"}],
+        "disease": [{"label": "normal"}],
+        "cell_type": [{"label": "T cell"}],
+        "dataset_assets": [{"dataset_id": version, "filetype": "H5AD", "s3_uri": "s3://internal"}],
+    }
+    calls = []
+    status = 200
+
+    def handler(request):
+        calls.append(request)
+        if str(request.url) == DATASET_INDEX_URL:
+            raise httpx.ReadTimeout("slow catalog")
+        if str(request.url) == DISCOVER_INDEX_URL:
+            variants = [
+                {"published": False},
+                {"is_valid": False},
+                {"tombstone": True},
+                {"id": "../other"},
+                {"explorer_url": "https://example.org/other"},
+                {"disease": [{"label": "unsupported"}]},
+                {"tissue": [{"label": "skin"}]},
+                {"assay": [{"label": "ATAC-seq"}]},
+                {"organism": [{"label": "mouse"}]},
+                {"cell_type": [{"label": "B cell"}]},
+            ]
+            return httpx.Response(200, json=[*(entry | change for change in variants), entry])
+        assert request.method == "HEAD"
+        assert str(request.url) == f"https://datasets.cellxgene.cziscience.com/{version}.h5ad"
+        return httpx.Response(status, headers={"content-length": "1024"})
+
+    with CellxGeneDiscoverClient(
+        transport=httpx.MockTransport(handler), cache=CatalogCache(tmp_path)
+    ) as client:
+        rows = client.search_datasets(
+            tissue="kidney",
+            organism="human",
+            disease="normal",
+            cell_type="T cell",
+            modalities=("spatial_transcriptomics",),
+            query="kidney",
+        )
+        assert len(rows) == 1 and len(calls) == 2
+        record = rows[0]
+        assert record.dataset_id == dataset and record.raw["dataset_version_id"] == version
+        assert record.reported_cell_count == 71
+        assert record.asset_status == "not_checked"
+        assert record.provenance["metadata_url"] == DISCOVER_INDEX_URL
+        assert not record.provenance["coverage"]["complete"]
+        assert "without collection names" in client.last_search.warnings[0]
+        assets = client.resolve_assets(record)
+        assert len(assets) == 1 and assets[0].is_h5ad and assets[0].size_bytes == 1024
+        status = 404
+        assert client.resolve_assets(record) == []
+        record.raw["dataset_assets"][0]["dataset_id"] = "different-version"
+        assert client.resolve_assets(record) == []
+        assert len(calls) == 4
+        cached = client.search_datasets(tissue="kidney", disease="normal")
+        assert cached and len(calls) == 4
+        assert client.last_search.cache_hits == 1 and not client.last_search.complete
+        client.search_datasets(tissue="kidney", refresh=True)
+        assert len(calls) == 6 and str(calls[4].url) == DATASET_INDEX_URL
+
+
+def test_cellxgene_cancelled_feed_does_not_start_index_request():
+    calls = []
+
+    def handler(request):
+        calls.append(request)
+        raise httpx.ReadTimeout("cancel during timeout")
+
+    with (
+        CellxGeneDiscoverClient(
+            transport=httpx.MockTransport(handler),
+            budget=SearchBudget(cancelled=lambda: bool(calls)),
+        ) as client,
+        pytest.raises(SearchStopped, match="cancelled"),
+    ):
+        client.search_datasets(tissue="kidney")
+    assert len(calls) == 1

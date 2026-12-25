@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 from typing import Annotated
 
+import httpx
 import typer
 
 from .census_report import write_census_report
@@ -82,6 +83,137 @@ def search(
         )
 
 
+@app.command()
+def discover(
+    keyword: Annotated[str, typer.Argument(help="Keyword, e.g. kidney or Visium.")] = "",
+    tissue: Annotated[str, typer.Option()] = "",
+    organism: Annotated[str, typer.Option()] = "",
+    assay: Annotated[str, typer.Option()] = "",
+    source: Annotated[
+        list[str] | None,
+        typer.Option(help="hubmap, cellxgene or ucsc. Repeat for multiple sources."),
+    ] = None,
+    limit: Annotated[int, typer.Option(min=1, max=500, help="Maximum rows per source.")] = 100,
+    refresh: Annotated[bool, typer.Option(help="Refresh cached catalogs.")] = False,
+    html_output: Annotated[
+        Path | None, typer.Option("--html", help="Save a filterable offline catalog.")
+    ] = None,
+    csv_output: Annotated[
+        Path | None, typer.Option("--csv", help="Save the combined shortlist.")
+    ] = None,
+) -> None:
+    """Search the desktop catalogs together. No dataset downloads or file probes."""
+    from .discovery import SOURCES, DiscoveryService, SearchQuery
+    from .shortlist import write_catalog, write_shortlist
+
+    query = SearchQuery(
+        keyword=keyword,
+        tissue=tissue,
+        organism=organism,
+        assay=assay,
+        sources=tuple(source or SOURCES),
+        limit=limit,
+        refresh=refresh,
+    )
+    try:
+        outcomes = DiscoveryService().search(query)
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    rows = []
+    for outcome in outcomes:
+        name = SOURCES[outcome.source]
+        stats = outcome.stats
+        if outcome.error:
+            typer.echo(f"{name} failed · {outcome.error}", err=True)
+            continue
+        state = "complete" if stats.complete else "partial"
+        if stats.truncated:
+            state += ", display limited"
+        typer.echo(
+            f"{name} · {len(outcome.records)} returned / {stats.matched} matched · {state}",
+            err=True,
+        )
+        for note in [*stats.warnings, *outcome.notices]:
+            typer.echo(f"  {note}", err=True)
+        for r in outcome.records:
+            typer.echo(f"{name}\t{r.dataset_id}\t{r.title}")
+            rows.append(r)
+    if not rows and any(o.error for o in outcomes):
+        raise typer.Exit(1)
+    if html_output:
+        try:
+            write_catalog(rows, html_output)
+        except (OSError, ValueError) as exc:
+            raise typer.BadParameter(str(exc), param_hint="--html") from exc
+        typer.echo(f"Wrote {len(rows)} results to {html_output}", err=True)
+    if csv_output:
+        try:
+            write_shortlist(rows, csv_output)
+        except (OSError, ValueError) as exc:
+            raise typer.BadParameter(str(exc), param_hint="--csv") from exc
+        typer.echo(f"Wrote {len(rows)} results to {csv_output}", err=True)
+
+
+@app.command()
+def catalog(
+    output: Annotated[
+        Path, typer.Option("--html", help="Portable CELLxGENE dataset catalog.")
+    ] = Path("cellxgene-catalog.html"),
+    refresh: Annotated[bool, typer.Option(help="Request the latest public feed.")] = False,
+) -> None:
+    """Save all public CELLxGENE dataset listings for offline search. No H5AD downloads."""
+    from .shortlist import listed_h5ad_size, write_catalog
+    from .sources.cellxgene_discover import CellxGeneDiscoverClient
+
+    if output.suffix.casefold() != ".html":
+        raise typer.BadParameter("Choose an .html file for the catalog.")
+    try:
+        with CellxGeneDiscoverClient(timeout=110) as client:
+            records = client.catalog_snapshot(refresh=refresh)
+        records.sort(key=lambda r: listed_h5ad_size(r) or float("inf"))
+        write_catalog(records, output)
+    except (ValueError, OSError, RuntimeError, httpx.HTTPError) as exc:
+        raise typer.BadParameter(f"Could not save the full CELLxGENE catalog. {exc}") from exc
+    typer.echo(f"Wrote {len(records):,} public datasets to {output}")
+
+
+@app.command()
+def demo(
+    output: Annotated[
+        Path, typer.Option("--html", help="Destination for the offline report.")
+    ] = Path("cellondesk-demo.html"),
+    kidney: Annotated[
+        bool,
+        typer.Option(
+            "--kidney", help="Download a public 4.2 MiB mouse kidney example from CELLxGENE."
+        ),
+    ] = False,
+) -> None:
+    """Explore synthetic data offline or explicitly request a public kidney example."""
+    from .demo import write_demo, write_kidney_demo
+
+    try:
+        path = write_kidney_demo(output) if kidney else write_demo(output)
+        typer.echo(f"Wrote {path}")
+    except (ValueError, OSError, RuntimeError, httpx.HTTPError) as exc:
+        raise typer.BadParameter(str(exc)) from exc
+
+
+def _check_report_paths(inspection, html_path: Path | None, json_path: Path | None) -> None:
+    """Check both destinations before either output is created."""
+    try:
+        for destination in (html_path, json_path):
+            if destination is not None:
+                validate_export_destination(inspection, destination)
+        if html_path and json_path and (
+            html_path.resolve() == json_path.resolve()
+            or (html_path.exists() and json_path.exists() and html_path.samefile(json_path))
+        ):
+            raise ValueError("Choose different files for --html and --json.")
+    except (OSError, ValueError) as exc:
+        raise typer.BadParameter(str(exc)) from exc
+
+
 @app.command("inspect-h5ad")
 def inspect_h5ad_command(
     path: Annotated[
@@ -90,6 +222,12 @@ def inspect_h5ad_command(
     html_report: Annotated[Path | None, typer.Option("--html")] = None,
     json_output: Annotated[Path | None, typer.Option("--json")] = None,
     annotation: Annotated[str | None, typer.Option()] = None,
+    markers: Annotated[
+        str | None, typer.Option(help="Up to 24 comma- or space-separated marker names or IDs.")
+    ] = None,
+    layer: Annotated[
+        str | None, typer.Option(help="Layer for the requested marker panel. Omit to use X.")
+    ] = None,
     max_points: Annotated[int, typer.Option(min=1, max=50000)] = 5000,
     modality: Annotated[
         list[str] | None,
@@ -99,12 +237,25 @@ def inspect_h5ad_command(
         ),
     ] = None,
 ) -> None:
-    inspection = inspect_h5ad_file(
-        path, max_points=max_points, annotation=annotation, modality_override=modality
-    )
-    for destination in (json_output, html_report):
-        if destination is not None:
-            validate_export_destination(inspection, destination)
+    """Review local annotations, coordinates and optional marker values offline."""
+    try:
+        inspection = inspect_h5ad_file(
+            path,
+            max_points=max_points,
+            annotation=annotation,
+            modality_override=modality,
+            markers=markers,
+            layer=layer,
+        )
+    except (ValueError, OSError, RuntimeError) as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    if panel := inspection.marker_panel:
+        typer.echo(
+            f"{len(panel.features)} markers from {panel.matrix_source} on {len(panel.row_indices):,} rows"
+        )
+        for note in panel.warnings:
+            typer.echo(note, err=True)
+    _check_report_paths(inspection, html_report, json_output)
     typer.echo(
         f"{inspection.file_name}: {inspection.n_obs:,} observations x "
         f"{inspection.n_vars:,} variables; {len(inspection.embeddings)} embeddings"
@@ -131,9 +282,7 @@ def inspect_scientific_command(
     from .scientific_formats import inspect_scientific
 
     result = inspect_scientific(path, modality_override=modality, max_points=max_points)
-    for destination in (html_report, json_output):
-        if destination is not None:
-            validate_export_destination(result, destination)
+    _check_report_paths(result, html_report, json_output)
     if html_report:
         write_h5ad_report(result, html_report, title="CellOnDesk scientific dashboard")
     if json_output:
@@ -155,6 +304,7 @@ def preview_gene_command(
     max_points: Annotated[int, typer.Option(min=1, max=50000)] = 5000,
 ) -> None:
     inspection = inspect_h5ad_file(path, max_points=max_points)
+    _check_report_paths(inspection, html_report, json_output)
     expression = inspect_gene_expression(
         path,
         gene,

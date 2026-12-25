@@ -29,6 +29,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QSpinBox,
     QSplitter,
+    QStackedWidget,
     QTableView,
     QVBoxLayout,
     QWidget,
@@ -37,6 +38,8 @@ from PySide6.QtWidgets import (
 from .discovery import SOURCES, DiscoveryService, SearchQuery, SourceOutcome, access_summary
 from .modality import PROFILE_LABELS
 from .models import DatasetRecord
+from .shortlist import listed_h5ad_size as _listed_h5ad_size
+from .sources.cellxgene_discover import DISCOVER_INDEX_URL
 
 COLUMNS = (
     "Source",
@@ -50,7 +53,18 @@ COLUMNS = (
     "Acquisition",
     "Assay-derived modalities (unverified)",
     "Local inspection support (format only)",
+    "H5AD size (listed)",
 )
+_H5AD_SIZE = len(COLUMNS) - 1
+
+
+def _size_label(size: int | None) -> str:
+    if size is None:
+        return "Not listed"
+    for unit, divisor in (("GiB", 1024**3), ("MiB", 1024**2), ("KiB", 1024)):
+        if size >= divisor:
+            return f"{size / divisor:,.2f} {unit}"
+    return f"{size:,} B"
 
 
 def _key(record: DatasetRecord) -> tuple[str, str]:
@@ -78,6 +92,7 @@ class ResultModel(QAbstractTableModel):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.records: list[DatasetRecord] = []
+        self.h5ad_sizes: list[int | None] = []
 
     def rowCount(self, parent=None):
         return 0 if parent is not None and parent.isValid() else len(self.records)
@@ -94,6 +109,18 @@ class ResultModel(QAbstractTableModel):
         if not index.isValid():
             return None
         record = self.records[index.row()]
+        if index.column() == _H5AD_SIZE:
+            size = self.h5ad_sizes[index.row()]
+            if role == Qt.ItemDataRole.UserRole:
+                return size
+            if role == Qt.ItemDataRole.DisplayRole:
+                return _size_label(size)
+            if role == Qt.ItemDataRole.ToolTipRole:
+                return (
+                    "Smallest H5AD with a size and URL listed by CELLxGENE, unverified. "
+                    "Other sources require a separate file lookup."
+                )
+            return None
         value = _values(record)[index.column()]
         if role == Qt.ItemDataRole.UserRole:
             return (
@@ -108,8 +135,10 @@ class ResultModel(QAbstractTableModel):
         return None
 
     def replace(self, records: list[DatasetRecord]):
+        sizes = [_listed_h5ad_size(record) for record in records]
         self.beginResetModel()
         self.records = records
+        self.h5ad_sizes = sizes
         self.endResetModel()
 
 
@@ -119,7 +148,17 @@ class ResultProxy(QSortFilterProxyModel):
         self.text = ""
         self.source = ""
         self.availability = ""
+        self.max_h5ad_bytes = None
         self.setSortRole(Qt.ItemDataRole.UserRole)
+
+    def lessThan(self, left, right):
+        if left.column() == _H5AD_SIZE:
+            sizes = self.sourceModel().h5ad_sizes
+            a, b = sizes[left.row()], sizes[right.row()]
+            # Keep unknown sizes below real files in either sort direction.
+            missing = float("inf") if self.sortOrder() == Qt.SortOrder.AscendingOrder else -1
+            return (a if a is not None else missing) < (b if b is not None else missing)
+        return super().lessThan(left, right)
 
     def filterAcceptsRow(self, row, parent):
         record = self.sourceModel().records[row]
@@ -127,6 +166,10 @@ class ResultProxy(QSortFilterProxyModel):
             return False
         if self.availability and record.asset_status != self.availability:
             return False
+        if self.max_h5ad_bytes:
+            size = self.sourceModel().h5ad_sizes[row]
+            if size is None or size > self.max_h5ad_bytes:
+                return False
         haystack = " ".join(
             str(value or "") for value in (*_values(record), record.dataset_id)
         ).casefold()
@@ -155,6 +198,9 @@ class DiscoveryWidget(QWidget):
     resolve_requested = Signal(object)
     manifest_requested = Signal(object)
     portal_requested = Signal(object)
+    local_requested = Signal()
+    demo_requested = Signal()
+    kidney_requested = Signal()
 
     def __init__(self, parent=None, *, service: DiscoveryService | None = None):
         super().__init__(parent)
@@ -168,8 +214,8 @@ class DiscoveryWidget(QWidget):
         heading.setStyleSheet("font-size: 22px; font-weight: 600; margin: 8px 0;")
         layout.addWidget(heading)
         hint = QLabel(
-            "Search repository metadata together. Counts are source-reported observations, "
-            "not donors or biological replicates. Advanced source tabs and local inspection remain available."
+            "Start with a keyword such as kidney. Tissue, organism and assay are optional. "
+            "Counts refer to source-reported observations."
         )
         hint.setWordWrap(True)
         layout.addWidget(hint)
@@ -188,7 +234,7 @@ class DiscoveryWidget(QWidget):
                     "tissue": "e.g. kidney",
                     "organism": "e.g. human",
                     "assay": "e.g. RNAseq",
-                    "keyword": "Title or source ID",
+                    "keyword": "e.g. kidney or Visium",
                 }[name]
             )
             edit.returnPressed.connect(self.start_search)
@@ -231,11 +277,12 @@ class DiscoveryWidget(QWidget):
         self.limit.setValue(100)
         controls.addWidget(self.limit)
         self.search_button = QPushButton("Search")
+        self.search_button.setObjectName("primaryAction")
         self.search_button.clicked.connect(self.start_search)
         controls.addWidget(self.search_button)
         self.refresh_button = QPushButton("Refresh catalogs + search")
         self.refresh_button.setToolTip(
-            "Revalidate CELLxGENE and UCSC public metadata, even within the 24-hour cache TTL."
+            "Retry public catalogs, allowing up to 110 seconds for the CELLxGENE feed and fallback."
         )
         self.refresh_button.clicked.connect(lambda: self.start_search(refresh=True))
         controls.addWidget(self.refresh_button)
@@ -278,6 +325,16 @@ class DiscoveryWidget(QWidget):
             label.setTextFormat(Qt.TextFormat.PlainText)
             self.status_labels[key] = label
             layout.addWidget(label)
+        self.pages = QStackedWidget()
+        self.welcome = self._start_page()
+        self.pages.addWidget(self.welcome)
+        for label in (self.query_label, *self.status_labels.values()):
+            label.hide()
+        results = QWidget()
+        result_layout = QVBoxLayout(results)
+        result_layout.setContentsMargins(0, 0, 0, 0)
+        self.pages.addWidget(results)
+        layout.addWidget(self.pages, 1)
         local = QHBoxLayout()
         local.addWidget(QLabel("Filter displayed results"))
         self.local_text = QLineEdit()
@@ -299,7 +356,24 @@ class DiscoveryWidget(QWidget):
         ):
             self.local_availability.addItem(label, value)
         local.addWidget(self.local_availability)
-        layout.addLayout(local)
+        self.local_size = QComboBox()
+        self.local_size.setToolTip(
+            "Filter returned rows by the smallest listed CELLxGENE H5AD. "
+            "Size limits hide unknown sizes. No files are fetched."
+        )
+        self.local_size.addItem("Any H5AD size / unknown", None)
+        for mib in (100, 500, 1024, 5120):
+            size = mib * 1024**2
+            self.local_size.addItem(f"H5AD ≤ {_size_label(size)}", size)
+        local.addWidget(self.local_size)
+        self.reset_filters = QPushButton("Clear filters")
+        self.reset_filters.clicked.connect(self.clear_local_filters)
+        local.addWidget(self.reset_filters)
+        result_layout.addLayout(local)
+        self.size_note = QLabel()
+        self.size_note.setWordWrap(True)
+        self.size_note.hide()
+        result_layout.addWidget(self.size_note)
         self.model = ResultModel(self)
         self.proxy = ResultProxy(self)
         self.proxy.setSourceModel(self.model)
@@ -314,6 +388,8 @@ class DiscoveryWidget(QWidget):
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
         for column, width in enumerate((150, 290, 125, 130, 150, 155, 105, 300, 190, 280, 350)):
             self.table.setColumnWidth(column, width)
+        self.table.setColumnWidth(_H5AD_SIZE, 150)
+        self.table.horizontalHeader().moveSection(_H5AD_SIZE, 2)
         self.details = QPlainTextEdit()
         self.details.setReadOnly(True)
         self.details.setPlaceholderText(
@@ -323,25 +399,67 @@ class DiscoveryWidget(QWidget):
         splitter.addWidget(self.table)
         splitter.addWidget(self.details)
         splitter.setSizes([400, 180])
-        layout.addWidget(splitter, 1)
+        result_layout.addWidget(splitter, 1)
         actions = QHBoxLayout()
         self.count_label = QLabel("0 displayed")
         actions.addWidget(self.count_label)
         actions.addStretch()
+        self.csv_button = QPushButton("Save results…")
+        self.csv_button.setEnabled(False)
+        self.csv_button.setToolTip("Save visible rows in their current order as interactive HTML or a CSV spreadsheet.")
+        actions.addWidget(self.csv_button)
         self.portal_button = QPushButton("Open repository")
-        self.resolve_button = QPushButton("Find files for selected dataset")
-        self.manifest_button = QPushButton("Export selected HuBMAP CLT manifest")
+        self.resolve_button = QPushButton("Find files")
+        self.resolve_button.setObjectName("primaryAction")
+        self.manifest_button = QPushButton("Export HuBMAP manifest")
+        self.manifest_button.setToolTip("Save the selected dataset’s CLT transfer instruction.")
         for button in (self.portal_button, self.resolve_button, self.manifest_button):
             actions.addWidget(button)
-        layout.addLayout(actions)
+        result_layout.addLayout(actions)
         self.portal_button.clicked.connect(lambda: self._emit_selected(self.portal_requested))
         self.resolve_button.clicked.connect(lambda: self._emit_selected(self.resolve_requested))
         self.manifest_button.clicked.connect(lambda: self._emit_selected(self.manifest_requested))
         self.local_text.textChanged.connect(self.filter_results)
         self.local_source.currentIndexChanged.connect(self.filter_results)
         self.local_availability.currentIndexChanged.connect(self.filter_results)
+        self.local_size.currentIndexChanged.connect(self.filter_results)
         self.table.selectionModel().selectionChanged.connect(self.show_details)
         self.show_details()
+
+    def _start_page(self) -> QWidget:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(0, 30, 0, 10)
+        title = QLabel("Explore a dataset")
+        title.setStyleSheet("font-size: 19px; font-weight: 600;")
+        layout.addWidget(title)
+        cards = QHBoxLayout()
+        cards.setSpacing(14)
+        for heading, description, action, signal in (
+            ("Your own file", "Choose H5AD or H5MU for a read-only inspection. Add markers to an H5AD to compare groups.", "Open local file…", self.local_requested),
+            ("Single-cell demo", "Explore an interactive marker panel with 1,200 simulated observations. Works offline.", "Try synthetic data", self.demo_requested),
+            ("Mouse kidney", "Review a public Slide-seqV2 sample from CELLxGENE. Download 4.2 MiB and keep the HTML report.", "Get kidney example", self.kidney_requested),
+        ):
+            card = QGroupBox(heading)
+            card.setObjectName("startCard")
+            body = QVBoxLayout(card)
+            body.setSpacing(15)
+            text = QLabel(description)
+            text.setWordWrap(True)
+            body.addWidget(text)
+            button = QPushButton(action)
+            button.clicked.connect(lambda _checked=False, event=signal: event.emit())
+            body.addWidget(button)
+            cards.addWidget(card, 1)
+        layout.addLayout(cards)
+        layout.addStretch()
+        return page
+
+    def displayed_records(self) -> list[DatasetRecord]:
+        return [
+            self.model.records[self.proxy.mapToSource(self.proxy.index(row, 0)).row()]
+            for row in range(self.proxy.rowCount())
+        ]
 
     def selected_record(self) -> DatasetRecord | None:
         rows = self.table.selectionModel().selectedRows()
@@ -375,8 +493,11 @@ class DiscoveryWidget(QWidget):
         timestamp = (
             datetime.fromtimestamp(fetched, timezone.utc).isoformat() if fetched else "Not reported"
         )
+        size = _listed_h5ad_size(record)
+        file_info = f"Smallest listed H5AD: {_size_label(size)} (unverified)\n" if size else ""
         text = (
             f"{record.title}\n{record.source} · {record.dataset_id}\n"
+            f"{file_info}"
             f"Publication: {record.status or 'Not reported'}\n{access_summary(record)}\n"
             f"Acquisition: {'; '.join(record.acquisition_methods) or 'Not yet checked'}\n"
             f"Assay-derived modality hints (unverified): {'; '.join(record.reported_modalities) or 'Unclassified'}\n"
@@ -408,8 +529,30 @@ class DiscoveryWidget(QWidget):
         self.count_label.setText(
             f"{self.proxy.rowCount()} displayed / {self.model.rowCount()} returned · limits may apply"
         )
+        self.csv_button.setEnabled(self.proxy.rowCount() > 0 and not self._search_active)
+        note = "Size filter shows only returned CELLxGENE H5ADs with listed sizes."
+        outcome = self.outcomes.get("cellxgene")
+        if (
+            outcome
+            and outcome.records
+            and outcome.records[0].provenance.get("metadata_url") == DISCOVER_INDEX_URL
+        ):
+            note = "The fallback index omits file sizes. Clear filters and select Find files to check a dataset."
+        elif outcome and outcome.stats.truncated:
+            stats = outcome.stats
+            note += f" {stats.matched - stats.returned} matches were outside the search limit."
+            if stats.returned < self.limit.maximum():
+                note += f" Raise Limit per source to {min(stats.matched, self.limit.maximum())} and search again."
+            else:
+                note += " Narrow the search to find more specific matches."
+        self.size_note.setText(note)
+        self.size_note.setVisible(bool(self.proxy.max_h5ad_bytes))
 
     def set_records(self, records):
+        if self.pages.currentIndex() == 0:
+            self.pages.setCurrentIndex(1)
+            for label in (self.query_label, *self.status_labels.values()):
+                label.show()
         selected = self.selected_record()
         self._changing = True
         self.model.replace(records)
@@ -421,8 +564,14 @@ class DiscoveryWidget(QWidget):
         self.proxy.text = self.local_text.text()
         self.proxy.source = self.local_source.currentData()
         self.proxy.availability = self.local_availability.currentData()
+        self.proxy.max_h5ad_bytes = self.local_size.currentData()
         self.proxy.invalidate()
         self._restore(_key(selected) if selected else None)
+
+    def clear_local_filters(self):
+        self.local_text.clear()
+        for box in (self.local_source, self.local_availability, self.local_size):
+            box.setCurrentIndex(0)
 
     def start_search(self, _checked=False, *, refresh=False):
         # Wait for queued outcomes AND finished(), not merely the native thread,
@@ -477,8 +626,12 @@ class DiscoveryWidget(QWidget):
     def accept_outcome(self, outcome: SourceOutcome):
         self.outcomes[outcome.source] = outcome
         stats = outcome.stats
-        if outcome.error:
+        if outcome.skipped_reason:
+            state = f"Skipped — {outcome.skipped_reason}"
+        elif outcome.error:
             state = f"ERROR — {outcome.error}"
+            if outcome.source == "cellxgene":
+                state += " · Refresh catalogs for a longer retry or try the kidney example."
         else:
             scope = "catalog/query traversal complete" if stats.complete else "PARTIAL coverage"
             state = f"{stats.returned} returned / {stats.matched} matched / {stats.scanned} inspected; {scope}"
@@ -515,6 +668,7 @@ class DiscoveryWidget(QWidget):
     def search_finished(self):
         self._search_active = False
         self.progress.hide()
+        self.csv_button.setEnabled(self.proxy.rowCount() > 0)
         self.search_button.setEnabled(True)
         self.refresh_button.setEnabled(True)
         self.cancel_button.setEnabled(False)

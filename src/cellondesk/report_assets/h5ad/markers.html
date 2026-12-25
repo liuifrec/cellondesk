@@ -1,0 +1,46 @@
+<section id="markers" class="tab" role="tabpanel" aria-labelledby="tab-markers" hidden>
+  <div class="section-heading">
+    <div><p class="eyebrow" id="marker-scope"></p><h2>Compare markers across groups</h2></div>
+    <button type="button" class="secondary" id="marker-download">Export group summaries (.csv)</button>
+  </div>
+  <div class="marker-grid">
+    <article class="card">
+      <div class="controls">
+        <label>Group by<select id="marker-group"></select></label>
+        <label>Show<select id="marker-mode"><option value="dot">Dot plot</option><option value="fraction">Nonzero %</option><option value="mean">Mean value</option></select></label>
+        <label>Sort by<select id="marker-sort"><option value="size">Group size</option><option value="label">Group name</option><option value="mean">Selected marker mean</option></select></label>
+      </div>
+      <p class="note">Select a marker name or value to see its distribution. Hover or focus for exact counts.</p>
+      <div class="table-wrap"><table id="marker-plot"></table></div>
+      <div class="controls" hidden id="marker-paging">
+        <button type="button" class="secondary" id="marker-prev">Previous</button>
+        <span class="note" id="marker-page"></span>
+        <button type="button" class="secondary" id="marker-next">Next</button>
+      </div>
+      <p class="scope" id="marker-detail" aria-live="polite"></p>
+      <div class="marker-key">
+        <span id="marker-unit">Mean</span><span id="marker-scale"></span>
+        <span id="marker-size-label">Nonzero</span><span id="marker-sizes"></span>
+      </div>
+      <p class="note" id="marker-guide">Dot area shows the fraction of finite values unequal to zero. Color shows the mean including zeros. A ring means all zeros and a dash means no finite values.</p>
+    </article>
+    <article class="card" id="marker-map-card">
+      <div class="controls">
+        <label>Marker<select id="marker-feature"></select></label>
+        <label>Coordinates<select id="marker-embedding"></select></label>
+      </div>
+      <canvas id="marker-canvas" width="850" height="630" role="img" aria-label="Stored marker values by coordinate"></canvas>
+      <div class="marker-key" id="marker-map-scale"></div>
+      <p class="note" id="marker-map-note"></p>
+      <button type="button" class="secondary" id="marker-expand">Open in Embeddings</button>
+    </article>
+  </div>
+  <article class="card">
+    <h3>What the values mean</h3>
+    <p id="marker-notes" class="note"></p>
+    <ul id="marker-warnings" class="note"></ul>
+    <details><summary>Feature matches and original variable positions</summary>
+      <div class="table-wrap"><table id="marker-matches"></table></div>
+    </details>
+  </article>
+</section>

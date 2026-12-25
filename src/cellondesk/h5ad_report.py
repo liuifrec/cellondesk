@@ -156,6 +156,8 @@ def render_h5ad_report(
         ("Reader", "Direct HDF5; source opened read-only; full X never loaded"),
     ]
     if provenance:
+        if provenance.source_citation:
+            provenance_rows.append(("Source citation (uns/citation, up to 4096 characters)", provenance.source_citation))
         provenance_rows.extend(
             [
                 ("Inspection generator", f"CellOnDesk {provenance.generator_version}"),
@@ -178,7 +180,15 @@ def render_h5ad_report(
         )
     else:
         provenance_rows.append(("Inspection provenance", "Not recorded by this older inspection"))
+    has_markers = inspection.marker_panel and inspection.marker_panel.features
     return template.substitute(
+        marker_tab=(
+            '<button id="tab-markers" data-tab="markers" role="tab" aria-selected="false" '
+            'aria-controls="markers" tabindex="-1">Markers</button>' if has_markers else ""
+        ),
+        marker_section=(
+            resources.joinpath("markers.html").read_text(encoding="utf-8") if has_markers else ""
+        ),
         title=_escape(title),
         file_name=_escape(inspection.file_name),
         version=__version__,
@@ -192,6 +202,7 @@ def render_h5ad_report(
                 "qc.js",
                 "modalities.js",
                 "dashboard.js",
+                *(("markers.js",) if has_markers else ()),
             )
         ),
         payload=payload,

@@ -82,6 +82,7 @@ class InspectionProvenance(BaseModel):
     inspected_at: str
     source_mtime_ns: int
     source_stat_unchanged: bool
+    source_citation: str | None = None
     encoding_type: str
     encoding_version: str
     limits: dict[str, int] = Field(default_factory=dict)
@@ -104,6 +105,21 @@ class EmbeddingPreview(BaseModel):
     row_indices: list[int] = Field(default_factory=list)
     candidate_points: int | None = None
     dropped_nonfinite: int | None = None
+
+
+class MarkerFeature(BaseModel):
+    requested: str
+    label: str
+    field: str
+    index: int
+    values: list[float | None] = Field(default_factory=list)
+
+
+class MarkerPanel(BaseModel):
+    matrix_source: str
+    row_indices: list[int]
+    features: list[MarkerFeature]
+    warnings: list[str] = Field(default_factory=list)
 
 
 class H5ADInspection(BaseModel):
@@ -130,6 +146,7 @@ class H5ADInspection(BaseModel):
     provenance: InspectionProvenance | None = None
     storage_format: str = "H5AD"
     scientific: ModalityReport | None = None
+    marker_panel: MarkerPanel | None = None
 
 
 _ANNOTATION_CANDIDATES = (
@@ -459,6 +476,8 @@ def inspect_h5ad(
     max_column_values: int = 20000,
     max_obs_columns: int = 50,
     max_var_columns: int = 30,
+    markers: str | None = None,
+    layer: str | None = None,
     modality_override: list[str] | tuple[str, ...] | None = None,
 ) -> H5ADInspection:
     """Inspect modern and legacy H5AD files through the shared bounded reader."""
@@ -472,4 +491,6 @@ def inspect_h5ad(
         max_obs_columns=max_obs_columns,
         max_var_columns=max_var_columns,
         modality_override=modality_override,
+        markers=markers,
+        layer=layer,
     )
